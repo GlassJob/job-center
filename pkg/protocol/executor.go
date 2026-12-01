@@ -62,6 +62,7 @@ type AcceptedJob struct {
 	DeclaredCron  *string `json:"declared_cron,omitempty"`
 	EffectiveCron *string `json:"effective_cron,omitempty"`
 	Overwritten   *bool   `json:"overwritten,omitempty"`
+	Disabled      *bool   `json:"disabled,omitempty"`
 }
 
 type JobIssue struct {

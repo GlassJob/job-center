@@ -8,9 +8,11 @@ const (
 	ActionKeep      = "keep"
 	ActionOverwrite = "overwrite"
 	ActionConflict  = "conflict"
+	ActionDisable   = "disable"
 
 	CodeConflict         = "DEFAULT_CRON_CONFLICT"
 	CodeInstanceConflict = "DEFAULT_CRON_INSTANCE_CONFLICT"
+	CodeDisabled         = "DEFAULT_SCHEDULE_DISABLED"
 )
 
 // Decision 描述一次注册对 default 排班 cron 的处理。
@@ -43,9 +45,19 @@ func Consensus(onlineDeclared []string) (value string, conflict bool) {
 	return "", false
 }
 
+// ShouldDisable 开关打开，且至少还有在线实例、它们全都没有合法 default_cron。
+func ShouldDisable(priority bool, onlineCount int, onlineDeclared []string) bool {
+	if !priority || onlineCount < 1 {
+		return false
+	}
+	value, conflict := Consensus(onlineDeclared)
+	return !conflict && value == ""
+}
+
 // Decide 根据开关、生效 cron、本实例声明和全部在线声明决定是否初始化或覆盖。
-// declared 为空表示本次注册未带合法 default_cron。
-func Decide(priority bool, effective, declared string, onlineDeclared []string) Decision {
+// declared 为空表示本次注册未带合法 default_cron（禁用由 ShouldDisable 单独判断）。
+// enabled 为 default 排班当前是否启用；开关打开且声明与生效值相同但已停用时，覆盖并重新启用。
+func Decide(priority, enabled bool, effective, declared string, onlineDeclared []string) Decision {
 	if declared == "" {
 		return Decision{Action: ActionNone}
 	}
@@ -60,6 +72,9 @@ func Decide(priority bool, effective, declared string, onlineDeclared []string) 
 		}
 	}
 	if declared == effective {
+		if priority && !enabled {
+			return Decision{Action: ActionOverwrite, Overwritten: true}
+		}
 		return Decision{Action: ActionKeep}
 	}
 	if !priority {

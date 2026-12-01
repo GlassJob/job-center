@@ -601,3 +601,14 @@ func (s *Store) RefreshJobDeclaredCron(ctx context.Context, jobID string) error 
 	}
 	return s.db.WithContext(ctx).Model(&model.Job{}).Where("id = ?", jobID).Updates(updates).Error
 }
+
+func (s *Store) CountOnlineInstancesForJob(ctx context.Context, jobID string) (int64, error) {
+	var n int64
+	err := s.db.WithContext(ctx).Raw(`
+		SELECT COUNT(*)
+		FROM instance_jobs ij
+		INNER JOIN instances i ON i.id = ij.instance_id
+		WHERE ij.job_id = ? AND i.status = ?
+	`, jobID, model.InstanceStatusOnline).Scan(&n).Error
+	return n, err
+}

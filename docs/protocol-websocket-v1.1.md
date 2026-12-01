@@ -137,9 +137,9 @@ AUTH
 |------|------|
 | `ok` | 整体是否接受 |
 | `instance_id` / `instance_key` / `session_id` / `session_epoch` / `instance_status` | |
-| `accepted_jobs[]` | `{ job_code, job_id }`；若该 Job 带了合法 `default_cron`，另含 `declared_cron`、`effective_cron`、`overwritten` |
+| `accepted_jobs[]` | `{ job_code, job_id }`；若该 Job 带了合法 `default_cron`，另含 `declared_cron`、`effective_cron`、`overwritten`。本次禁用了 default 排班时另含 `disabled=true`；覆盖并重新启用时含 `overwritten=true` 且 `disabled=false` |
 | `rejected_jobs[]` | `{ job_code, code, message }` |
-| `warnings[]` | 如 `DEFAULT_CRON_CONFLICT`、`DEFAULT_CRON_INSTANCE_CONFLICT`、`INVALID_DEFAULT_CRON` |
+| `warnings[]` | 如 `DEFAULT_CRON_CONFLICT`、`DEFAULT_CRON_INSTANCE_CONFLICT`、`INVALID_DEFAULT_CRON`、`DEFAULT_SCHEDULE_DISABLED` |
 | `error` | 整体失败时 |
 
 策略 C（详见 job-docs `scheduling.md`）：
@@ -147,10 +147,11 @@ AUTH
 - 声明记在 `instance_jobs.declared_cron`，汇总到 Job 的 `executor_declared_cron` / `executor_cron_conflict`；调度器只读 `schedules`
 - Job **尚无 default schedule** 且 `default_cron` 合法 → 初始化：`code=default`，`config_source=DEFAULT`，`enabled=true`，并预生成 triggers；`overwritten=false`
 - `executor_cron_priority` 默认关闭（仅 Admin 可改，注册不写）。关闭时永不覆盖；声明与生效值不同则 `DEFAULT_CRON_CONFLICT`（含 `config_source=ADMIN`）
-- 开关打开且全部 ONLINE 实例非空声明一致、并与生效值不同 → 只覆盖 default 排班的 cron，重生 triggers，写审计 `schedule.overwrite_default_cron`，`overwritten=true`
+- 开关打开且全部 ONLINE 实例非空声明一致、并与生效值不同 → 只覆盖 default 排班的 cron，重生 triggers，写审计 `schedule.overwrite_default_cron`，`overwritten=true`。若该排班此前被停用，一并重新启用，ack 带 `disabled=false`
 - 在线声明不一致 → 不覆盖，`DEFAULT_CRON_INSTANCE_CONFLICT`
+- 开关打开，且至少还有 ONLINE 实例、它们全都没有合法 `default_cron` → 禁用（不是删除）`code=default` 且 `config_source=DEFAULT` 的排班，作废未来 triggers，写审计 `schedule.disable_default_cron`；ack 带 `disabled=true` 与 `DEFAULT_SCHEDULE_DISABLED`。只要还有在线实例声明了合法 cron，或开关关闭，就保持现状。全部实例掉线不清、不停用。`config_source=ADMIN` 的 default 排班不因省略 cron 而停用
 - Admin 修改生效 cron 后自动关闭该开关
-- 非法 cron → `INVALID_DEFAULT_CRON` 警告，不插 / 不覆盖 schedule
+- 非法 cron → `INVALID_DEFAULT_CRON` 警告，当作未声明处理，不插 / 不覆盖 schedule
 
 ---
 

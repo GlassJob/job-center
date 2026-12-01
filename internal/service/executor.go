@@ -432,19 +432,29 @@ func (s *Executor) RegisterWithSession(ctx context.Context, sess *Session, req p
 		if err := s.store.RefreshJobDeclaredCron(ctx, accepted[i].JobID); err != nil {
 			return nil, err
 		}
-		if j.cron == nil {
-			continue
+		var declared string
+		if j.cron != nil {
+			declared = *j.cron
+			accepted[i].DeclaredCron = &declared
 		}
-		declared := *j.cron
-		accepted[i].DeclaredCron = &declared
-		effective, overwritten, warn, err := s.applyDefaultCron(ctx, j.decl.Code, accepted[i].JobID, declared, j.timeout)
+		res, err := s.applyDefaultCron(ctx, j.decl.Code, accepted[i].JobID, declared, j.timeout)
 		if err != nil {
 			return nil, err
 		}
-		accepted[i].EffectiveCron = ptrNonEmpty(effective)
-		accepted[i].Overwritten = ptrBool(overwritten)
-		if warn != nil {
-			ack.Warnings = append(ack.Warnings, *warn)
+		if declared != "" || res.Overwritten || res.Disabled {
+			accepted[i].EffectiveCron = ptrNonEmpty(res.Effective)
+			if res.Overwritten || declared != "" {
+				accepted[i].Overwritten = ptrBool(res.Overwritten)
+			}
+		}
+		if res.Disabled {
+			accepted[i].Disabled = ptrBool(true)
+		}
+		if res.Overwritten {
+			accepted[i].Disabled = ptrBool(false)
+		}
+		if res.Warn != nil {
+			ack.Warnings = append(ack.Warnings, *res.Warn)
 		}
 	}
 
@@ -462,54 +472,151 @@ func (s *Executor) RegisterWithSession(ctx context.Context, sess *Session, req p
 	return ack, nil
 }
 
-func (s *Executor) applyDefaultCron(ctx context.Context, jobCode, jobID, declared string, timeout uint) (effective string, overwritten bool, warn *protocol.JobIssue, err error) {
+type defaultCronResult struct {
+	Effective   string
+	Overwritten bool
+	Disabled    bool
+	Warn        *protocol.JobIssue
+}
+
+func (s *Executor) applyDefaultCron(ctx context.Context, jobCode, jobID, declared string, timeout uint) (defaultCronResult, error) {
 	job, err := s.store.GetJobByID(ctx, jobID)
 	if err != nil {
-		return "", false, nil, err
+		return defaultCronResult{}, err
 	}
 	online, err := s.store.ListOnlineDeclaredCrons(ctx, jobID)
 	if err != nil {
-		return "", false, nil, err
+		return defaultCronResult{}, err
+	}
+	onlineCount, err := s.store.CountOnlineInstancesForJob(ctx, jobID)
+	if err != nil {
+		return defaultCronResult{}, err
 	}
 	existing, err := s.store.GetScheduleByJobAndCode(ctx, jobID, "default")
 	if err != nil && !errors.Is(err, mysql.ErrNotFound) {
-		return "", false, nil, err
+		return defaultCronResult{}, err
 	}
 	var current string
+	enabled := false
 	if existing != nil {
 		current = existing.CronExpression
+		enabled = existing.Enabled
 	}
-	d := cronpolicy.Decide(job.ExecutorCronPriority, current, declared, online)
+	if existing != nil && existing.ConfigSource == model.ScheduleConfigSourceDefault && existing.Enabled &&
+		cronpolicy.ShouldDisable(job.ExecutorCronPriority, int(onlineCount), online) {
+		updated, derr := s.disableDefaultSchedule(ctx, jobID, existing, "all online instances omitted default_cron")
+		if derr != nil {
+			return defaultCronResult{Effective: current}, derr
+		}
+		_ = updated
+		return defaultCronResult{
+			Disabled: true,
+			Warn: &protocol.JobIssue{
+				JobCode: jobCode,
+				Code:    cronpolicy.CodeDisabled,
+				Message: "default schedule disabled because all online instances omitted default_cron",
+			},
+		}, nil
+	}
+	d := cronpolicy.Decide(job.ExecutorCronPriority, enabled, current, declared, online)
 	switch d.Action {
 	case cronpolicy.ActionInit:
+		if existing != nil {
+			updated, oerr := s.overwriteDefaultCron(ctx, jobID, existing, current, declared)
+			if oerr != nil {
+				return defaultCronResult{Effective: current}, oerr
+			}
+			_ = updated
+			return defaultCronResult{Effective: declared, Overwritten: true}, nil
+		}
 		sch, ierr := s.insertDefaultSchedule(ctx, jobID, declared, timeout)
 		if ierr != nil {
-			return "", false, nil, ierr
+			return defaultCronResult{}, ierr
 		}
 		s.refreshTriggers(ctx, sch)
-		return declared, false, nil, nil
+		return defaultCronResult{Effective: declared}, nil
 	case cronpolicy.ActionOverwrite:
-		updated, oerr := s.store.OverwriteScheduleCron(ctx, jobID, existing.ID, declared, "executor-register")
-		if oerr != nil {
-			return current, false, nil, oerr
+		if existing == nil {
+			sch, ierr := s.insertDefaultSchedule(ctx, jobID, declared, timeout)
+			if ierr != nil {
+				return defaultCronResult{}, ierr
+			}
+			s.refreshTriggers(ctx, sch)
+			return defaultCronResult{Effective: declared, Overwritten: true}, nil
 		}
-		s.refreshTriggers(ctx, updated)
-		_ = s.store.InsertAudit(ctx, mysql.AuditRow{
-			ClientID:     systemAuditClientID,
-			OperatorName: "executor-register",
-			Action:       "schedule.overwrite_default_cron",
-			Permission:   "job.schedule.manage",
-			ResourceType: "schedule",
-			ResourceID:   existing.ID,
-			Before:       map[string]any{"cron_expression": current},
-			After:        map[string]any{"cron_expression": declared, "job_id": jobID},
-			Result:       "SUCCESS",
-		})
-		return declared, true, nil, nil
+		if _, oerr := s.overwriteDefaultCron(ctx, jobID, existing, current, declared); oerr != nil {
+			return defaultCronResult{Effective: current}, oerr
+		}
+		return defaultCronResult{Effective: declared, Overwritten: true}, nil
 	case cronpolicy.ActionConflict:
-		return current, false, &protocol.JobIssue{JobCode: jobCode, Code: d.WarningCode, Message: d.Message}, nil
+		return defaultCronResult{Effective: current, Warn: &protocol.JobIssue{JobCode: jobCode, Code: d.WarningCode, Message: d.Message}}, nil
 	default:
-		return current, false, nil, nil
+		return defaultCronResult{Effective: current}, nil
+	}
+}
+
+func (s *Executor) overwriteDefaultCron(ctx context.Context, jobID string, existing *model.Schedule, before, declared string) (*model.Schedule, error) {
+	updated, err := s.store.OverwriteScheduleCron(ctx, jobID, existing.ID, declared, "executor-register")
+	if err != nil {
+		return nil, err
+	}
+	s.refreshTriggers(ctx, updated)
+	_ = s.store.InsertAudit(ctx, mysql.AuditRow{
+		ClientID:     systemAuditClientID,
+		OperatorName: "executor-register",
+		Action:       "schedule.overwrite_default_cron",
+		Permission:   "job.schedule.manage",
+		ResourceType: "schedule",
+		ResourceID:   existing.ID,
+		Before:       map[string]any{"cron_expression": before, "enabled": existing.Enabled},
+		After:        map[string]any{"cron_expression": declared, "enabled": true, "job_id": jobID},
+		Result:       "SUCCESS",
+	})
+	return updated, nil
+}
+
+func (s *Executor) disableDefaultSchedule(ctx context.Context, jobID string, existing *model.Schedule, reason string) (*model.Schedule, error) {
+	updated, err := s.store.DisableSchedule(ctx, jobID, existing.ID, "executor-register")
+	if err != nil {
+		return nil, err
+	}
+	s.refreshTriggers(ctx, updated)
+	_ = s.store.InsertAudit(ctx, mysql.AuditRow{
+		ClientID:     systemAuditClientID,
+		OperatorName: "executor-register",
+		Action:       "schedule.disable_default_cron",
+		Permission:   "job.schedule.manage",
+		ResourceType: "schedule",
+		ResourceID:   existing.ID,
+		Before:       map[string]any{"enabled": true, "cron_expression": existing.CronExpression},
+		After:        map[string]any{"enabled": false, "job_id": jobID, "reason": reason},
+		Result:       "SUCCESS",
+	})
+	return updated, nil
+}
+
+func (s *Executor) reconcileDisabledDefault(ctx context.Context, jobID string) {
+	job, err := s.store.GetJobByID(ctx, jobID)
+	if err != nil {
+		return
+	}
+	online, err := s.store.ListOnlineDeclaredCrons(ctx, jobID)
+	if err != nil {
+		return
+	}
+	n, err := s.store.CountOnlineInstancesForJob(ctx, jobID)
+	if err != nil {
+		return
+	}
+	existing, err := s.store.GetScheduleByJobAndCode(ctx, jobID, "default")
+	if err != nil || existing == nil {
+		return
+	}
+	if existing.ConfigSource != model.ScheduleConfigSourceDefault || !existing.Enabled {
+		return
+	}
+	if cronpolicy.ShouldDisable(job.ExecutorCronPriority, int(n), online) {
+		_, _ = s.disableDefaultSchedule(ctx, jobID, existing, "all online instances omitted default_cron")
 	}
 }
 
@@ -598,6 +705,7 @@ func (s *Executor) Disconnect(ctx context.Context, sess *Session) error {
 	}
 	for _, jobID := range jobIDs {
 		_ = s.store.RefreshJobDeclaredCron(ctx, jobID)
+		s.reconcileDisabledDefault(ctx, jobID)
 	}
 	return nil
 }
