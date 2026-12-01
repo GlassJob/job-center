@@ -36,6 +36,7 @@ type PatchJobInput struct {
 	Enabled               *bool   `json:"enabled"`
 	IdempotencyVerified   *bool   `json:"idempotency_verified"`
 	DefaultTimeoutSeconds *uint   `json:"default_timeout_seconds"`
+	ExecutorCronPriority  *bool   `json:"executor_cron_priority"`
 }
 
 func (s *Jobs) ensureService(ctx context.Context, serviceID string) error {
@@ -299,6 +300,10 @@ func (s *Jobs) Patch(ctx context.Context, serviceID, id string, in PatchJobInput
 			return nil, Invalidf("默认超时秒数")
 		}
 		p.DefaultTimeoutSeconds = &t
+		changed = true
+	}
+	if in.ExecutorCronPriority != nil {
+		p.ExecutorCronPriority = in.ExecutorCronPriority
 		changed = true
 	}
 	if !changed {

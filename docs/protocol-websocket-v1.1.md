@@ -137,17 +137,20 @@ AUTH
 |------|------|
 | `ok` | 整体是否接受 |
 | `instance_id` / `instance_key` / `session_id` / `session_epoch` / `instance_status` | |
-| `accepted_jobs[]` | `{ job_code, job_id }` |
+| `accepted_jobs[]` | `{ job_code, job_id }`；若该 Job 带了合法 `default_cron`，另含 `declared_cron`、`effective_cron`、`overwritten` |
 | `rejected_jobs[]` | `{ job_code, code, message }` |
-| `warnings[]` | 如 `DEFAULT_CRON_CONFLICT`、`INVALID_DEFAULT_CRON` |
+| `warnings[]` | 如 `DEFAULT_CRON_CONFLICT`、`DEFAULT_CRON_INSTANCE_CONFLICT`、`INVALID_DEFAULT_CRON` |
 | `error` | 整体失败时 |
 
-策略 C：
+策略 C（详见 job-docs `scheduling.md`）：
 
-- Job **尚无 default schedule** 且 `default_cron` 合法 → 插入 `schedules`：`code=default`，`config_source=DEFAULT`，`enabled=true`
-- 已存在 `DEFAULT` 且 cron 与上报不一致 → `warnings` 含 `DEFAULT_CRON_CONFLICT`，**不覆盖**
-- `config_source=ADMIN` 的 default **不碰**
-- 非法 cron → `INVALID_DEFAULT_CRON` 警告，不插 schedule
+- 声明记在 `instance_jobs.declared_cron`，汇总到 Job 的 `executor_declared_cron` / `executor_cron_conflict`；调度器只读 `schedules`
+- Job **尚无 default schedule** 且 `default_cron` 合法 → 初始化：`code=default`，`config_source=DEFAULT`，`enabled=true`，并预生成 triggers；`overwritten=false`
+- `executor_cron_priority` 默认关闭（仅 Admin 可改，注册不写）。关闭时永不覆盖；声明与生效值不同则 `DEFAULT_CRON_CONFLICT`（含 `config_source=ADMIN`）
+- 开关打开且全部 ONLINE 实例非空声明一致、并与生效值不同 → 只覆盖 default 排班的 cron，重生 triggers，写审计 `schedule.overwrite_default_cron`，`overwritten=true`
+- 在线声明不一致 → 不覆盖，`DEFAULT_CRON_INSTANCE_CONFLICT`
+- Admin 修改生效 cron 后自动关闭该开关
+- 非法 cron → `INVALID_DEFAULT_CRON` 警告，不插 / 不覆盖 schedule
 
 ---
 

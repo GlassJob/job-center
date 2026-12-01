@@ -16,9 +16,9 @@ import (
 )
 
 var (
-	JobCodeRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9._:-]{0,127}$`)
-	versionRe     = regexp.MustCompile(`^([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?(?:([-+])([0-9A-Za-z.-]+))?$`)
-	ErrInvalidVer = errors.New("handler_version must be MAJOR[.MINOR[.PATCH]][-pre|+build]")
+	JobCodeRe      = regexp.MustCompile(`^[a-z0-9][a-z0-9._:-]{0,127}$`)
+	versionRe      = regexp.MustCompile(`^([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?(?:([-+])([0-9A-Za-z.-]+))?$`)
+	ErrInvalidVer  = errors.New("handler_version must be MAJOR[.MINOR[.PATCH]][-pre|+build]")
 	ErrInvalidCron = errors.New("cron must have exactly 6 fields: second minute hour day-of-month month day-of-week")
 	cronParser     = cron.NewParser(cron.Second | cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
 )
@@ -116,22 +116,67 @@ func (denyLoader) Load(url string) (any, error) {
 	return nil, fmt.Errorf("remote $ref not allowed: %s", url)
 }
 
+var ErrParamsInvalid = errors.New("params do not match params_schema")
+
 func compileSchema(raw []byte) error {
+	_, err := compileSchemaInstance(raw)
+	return err
+}
+
+func compileSchemaInstance(raw []byte) (*jsonschema.Schema, error) {
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	c := jsonschema.NewCompiler()
 	c.UseLoader(denyLoader{})
 	c.AssertFormat()
 	const loc = "mem://params_schema.json"
 	if err := c.AddResource(loc, doc); err != nil {
-		return err
+		return nil, err
 	}
-	if _, err := c.Compile(loc); err != nil {
-		return fmt.Errorf("params_schema does not compile: %w", err)
+	sch, err := c.Compile(loc)
+	if err != nil {
+		return nil, fmt.Errorf("params_schema does not compile: %w", err)
+	}
+	return sch, nil
+}
+
+// ValidateParams 用已编译的 params_schema 校验触发参数或 default_params。
+// schema 为空或 null 时跳过；params 为空或 null 视为 {}。
+func ValidateParams(schema json.RawMessage, params json.RawMessage) error {
+	s := bytes.TrimSpace(schema)
+	if len(s) == 0 || bytes.Equal(s, []byte("null")) {
+		return nil
+	}
+	p := bytes.TrimSpace(params)
+	if len(p) == 0 || bytes.Equal(p, []byte("null")) {
+		p = []byte("{}")
+	}
+	sch, err := compileSchemaInstance(s)
+	if err != nil {
+		return fmt.Errorf("params_schema: %w", err)
+	}
+	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(p))
+	if err != nil {
+		return fmt.Errorf("params: %w", err)
+	}
+	if err := sch.Validate(inst); err != nil {
+		return fmt.Errorf("%w: %v", ErrParamsInvalid, err)
 	}
 	return nil
+}
+
+// ValidateParamsMap 对 Job.ParamsSchema 的 map 形式做同样校验。
+func ValidateParamsMap(schema map[string]any, params json.RawMessage) error {
+	if len(schema) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		return err
+	}
+	return ValidateParams(raw, params)
 }
 
 func ValidateCron(expr string) error {

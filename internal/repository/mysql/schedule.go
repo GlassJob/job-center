@@ -137,6 +137,7 @@ type SchedulePatch struct {
 	MisfireThresholdSeconds *uint
 	CatchUpMax              *uint
 	DispatchStrategy        *string
+	ConfigSource            *string
 	UpdatedBy               string
 	ExpectedVersion         uint
 }
@@ -213,6 +214,9 @@ func (s *Store) PatchScheduleCAS(ctx context.Context, jobID, id string, p Schedu
 	if p.DispatchStrategy != nil {
 		updates["dispatch_strategy"] = *p.DispatchStrategy
 	}
+	if p.ConfigSource != nil {
+		updates["config_source"] = *p.ConfigSource
+	}
 
 	res := s.db.WithContext(ctx).Model(&model.Schedule{}).
 		Where("id = ? AND job_id = ? AND version = ?", id, jobID, p.ExpectedVersion).
@@ -253,4 +257,24 @@ func (s *Store) DeleteSchedule(ctx context.Context, jobID, id string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *Store) OverwriteScheduleCron(ctx context.Context, jobID, id, cron, updatedBy string) (*model.Schedule, error) {
+	res := s.db.WithContext(ctx).Model(&model.Schedule{}).
+		Where("id = ? AND job_id = ?", id, jobID).
+		Updates(map[string]any{
+			"cron_expression": cron,
+			"updated_by":      updatedBy,
+			"version":         gorm.Expr("version + 1"),
+		})
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		if _, err := s.GetSchedule(ctx, jobID, id); err != nil {
+			return nil, err
+		}
+		return nil, ErrNotFound
+	}
+	return s.GetSchedule(ctx, jobID, id)
 }

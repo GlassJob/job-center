@@ -155,7 +155,7 @@ func (s *Store) ListInstances(ctx context.Context, serviceID, keyword, status st
 func (s *Store) ListInstanceJobViews(ctx context.Context, instanceID string) ([]model.InstanceJobView, error) {
 	var rows []model.InstanceJobView
 	err := s.db.WithContext(ctx).Table("instance_jobs AS ij").
-		Select("ij.job_id, j.code AS job_code, ij.handler_version, ij.max_concurrency, ij.registered_at").
+		Select("ij.job_id, j.code AS job_code, ij.handler_version, ij.max_concurrency, ij.declared_cron, ij.registered_at").
 		Joins("LEFT JOIN jobs AS j ON j.id = ij.job_id").
 		Where("ij.instance_id = ?", instanceID).
 		Order("j.code ASC").
@@ -547,4 +547,57 @@ func touchJobVersionTx(tx *gorm.DB, jobID string, meta RegisterJobMeta) error {
 	return tx.Model(&model.JobVersion{}).
 		Where("job_id = ? AND handler_version = ? AND schema_hash = ?", jobID, meta.HandlerVersion, meta.SchemaHash).
 		Update("last_seen_at", now).Error
+}
+
+func (s *Store) ListJobIDsByInstance(ctx context.Context, instanceID string) ([]string, error) {
+	var ids []string
+	err := s.db.WithContext(ctx).Model(&model.InstanceJob{}).
+		Where("instance_id = ?", instanceID).
+		Pluck("job_id", &ids).Error
+	if ids == nil {
+		ids = []string{}
+	}
+	return ids, err
+}
+
+func (s *Store) ListOnlineDeclaredCrons(ctx context.Context, jobID string) ([]string, error) {
+	var crons []string
+	err := s.db.WithContext(ctx).Raw(`
+		SELECT ij.declared_cron
+		FROM instance_jobs ij
+		INNER JOIN instances i ON i.id = ij.instance_id
+		WHERE ij.job_id = ?
+		  AND i.status = ?
+		  AND ij.declared_cron IS NOT NULL
+		  AND ij.declared_cron != ''
+	`, jobID, model.InstanceStatusOnline).Scan(&crons).Error
+	if crons == nil {
+		crons = []string{}
+	}
+	return crons, err
+}
+
+func (s *Store) RefreshJobDeclaredCron(ctx context.Context, jobID string) error {
+	crons, err := s.ListOnlineDeclaredCrons(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	seen := map[string]struct{}{}
+	for _, c := range crons {
+		if c != "" {
+			seen[c] = struct{}{}
+		}
+	}
+	updates := map[string]any{"executor_cron_conflict": false, "executor_declared_cron": nil}
+	switch len(seen) {
+	case 0:
+		// keep nil / false
+	case 1:
+		for c := range seen {
+			updates["executor_declared_cron"] = c
+		}
+	default:
+		updates["executor_cron_conflict"] = true
+	}
+	return s.db.WithContext(ctx).Model(&model.Job{}).Where("id = ?", jobID).Updates(updates).Error
 }

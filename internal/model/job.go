@@ -37,6 +37,9 @@ type Job struct {
 	Status                string         `gorm:"column:status"`
 	FirstRegisteredAt     *time.Time     `gorm:"column:first_registered_at"`
 	LastRegisteredAt      *time.Time     `gorm:"column:last_registered_at"`
+	ExecutorCronPriority  bool           `gorm:"column:executor_cron_priority"`
+	ExecutorDeclaredCron  *string        `gorm:"column:executor_declared_cron"`
+	ExecutorCronConflict  bool           `gorm:"column:executor_cron_conflict"`
 	CreatedAt             time.Time      `gorm:"column:created_at"`
 	UpdatedAt             time.Time      `gorm:"column:updated_at"`
 }
@@ -69,6 +72,9 @@ type JobView struct {
 	Status                string            `json:"status"`
 	FirstRegisteredAt     *time.Time        `json:"first_registered_at,omitempty"`
 	LastRegisteredAt      *time.Time        `json:"last_registered_at,omitempty"`
+	ExecutorCronPriority  bool              `json:"executor_cron_priority"`
+	ExecutorDeclaredCron  *string           `json:"executor_declared_cron,omitempty"`
+	ExecutorCronConflict  bool              `json:"executor_cron_conflict"`
 	CreatedAt             time.Time         `json:"created_at"`
 	UpdatedAt             time.Time         `json:"updated_at"`
 	Schedules             []ScheduleSummary `json:"schedules,omitempty"`
@@ -119,6 +125,9 @@ func (j *Job) View() JobView {
 		Status:                j.Status,
 		FirstRegisteredAt:     j.FirstRegisteredAt,
 		LastRegisteredAt:      j.LastRegisteredAt,
+		ExecutorCronPriority:  j.ExecutorCronPriority,
+		ExecutorDeclaredCron:  j.ExecutorDeclaredCron,
+		ExecutorCronConflict:  j.ExecutorCronConflict,
 		CreatedAt:             j.CreatedAt,
 		UpdatedAt:             j.UpdatedAt,
 	}

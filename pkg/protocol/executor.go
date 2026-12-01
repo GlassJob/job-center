@@ -57,8 +57,11 @@ type RegisterRequest struct {
 }
 
 type AcceptedJob struct {
-	JobCode string `json:"job_code"`
-	JobID   string `json:"job_id"`
+	JobCode       string  `json:"job_code"`
+	JobID         string  `json:"job_id"`
+	DeclaredCron  *string `json:"declared_cron,omitempty"`
+	EffectiveCron *string `json:"effective_cron,omitempty"`
+	Overwritten   *bool   `json:"overwritten,omitempty"`
 }
 
 type JobIssue struct {
