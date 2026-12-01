@@ -541,6 +541,13 @@ func (s *Schedules) invalidateFutureTriggers(ctx context.Context, scheduleID, _ 
 	}
 }
 
+func (s *Schedules) WakeClaim() {
+	if s == nil || s.gen == nil {
+		return
+	}
+	s.gen.WakeClaim()
+}
+
 func (s *Schedules) requestGenerate(ctx context.Context, sch *model.Schedule) {
 	if s.gen == nil || sch == nil {
 		return

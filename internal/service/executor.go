@@ -469,6 +469,7 @@ func (s *Executor) RegisterWithSession(ctx context.Context, sess *Session, req p
 	ack.SessionEpoch = int64(inst.SessionEpoch)
 	ack.InstanceStatus = inst.Status
 	ack.AcceptedJobs = accepted
+	s.wakeClaim()
 	return ack, nil
 }
 
@@ -502,7 +503,7 @@ func (s *Executor) applyDefaultCron(ctx context.Context, jobCode, jobID, declare
 		current = existing.CronExpression
 		enabled = existing.Enabled
 	}
-	if existing != nil && existing.ConfigSource == model.ScheduleConfigSourceDefault && existing.Enabled &&
+	if existing != nil && existing.Enabled &&
 		cronpolicy.ShouldDisable(job.ExecutorCronPriority, int(onlineCount), online) {
 		updated, derr := s.disableDefaultSchedule(ctx, jobID, existing, "all online instances omitted default_cron")
 		if derr != nil {
@@ -612,7 +613,7 @@ func (s *Executor) reconcileDisabledDefault(ctx context.Context, jobID string) {
 	if err != nil || existing == nil {
 		return
 	}
-	if existing.ConfigSource != model.ScheduleConfigSourceDefault || !existing.Enabled {
+	if !existing.Enabled {
 		return
 	}
 	if cronpolicy.ShouldDisable(job.ExecutorCronPriority, int(n), online) {
@@ -649,6 +650,12 @@ func (s *Executor) insertDefaultSchedule(ctx context.Context, jobID, cron string
 		return nil, err
 	}
 	return sch, nil
+}
+
+func (s *Executor) wakeClaim() {
+	if s.schedules != nil {
+		s.schedules.WakeClaim()
+	}
 }
 
 func (s *Executor) refreshTriggers(ctx context.Context, sch *model.Schedule) {

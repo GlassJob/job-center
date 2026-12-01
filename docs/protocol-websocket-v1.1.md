@@ -149,7 +149,7 @@ AUTH
 - `executor_cron_priority` 默认关闭（仅 Admin 可改，注册不写）。关闭时永不覆盖；声明与生效值不同则 `DEFAULT_CRON_CONFLICT`（含 `config_source=ADMIN`）
 - 开关打开且全部 ONLINE 实例非空声明一致、并与生效值不同 → 只覆盖 default 排班的 cron，重生 triggers，写审计 `schedule.overwrite_default_cron`，`overwritten=true`。若该排班此前被停用，一并重新启用，ack 带 `disabled=false`
 - 在线声明不一致 → 不覆盖，`DEFAULT_CRON_INSTANCE_CONFLICT`
-- 开关打开，且至少还有 ONLINE 实例、它们全都没有合法 `default_cron` → 禁用（不是删除）`code=default` 且 `config_source=DEFAULT` 的排班，作废未来 triggers，写审计 `schedule.disable_default_cron`；ack 带 `disabled=true` 与 `DEFAULT_SCHEDULE_DISABLED`。只要还有在线实例声明了合法 cron，或开关关闭，就保持现状。全部实例掉线不清、不停用。`config_source=ADMIN` 的 default 排班不因省略 cron 而停用
+- 开关打开，且至少还有 ONLINE 实例、它们全都没有合法 `default_cron` → 禁用（不是删除）`code=default` 的排班（不限 `config_source`），作废未来 triggers，写审计 `schedule.disable_default_cron`；ack 带 `disabled=true` 与 `DEFAULT_SCHEDULE_DISABLED`。只要还有在线实例声明了合法 cron，或开关关闭，就保持现状。全部实例掉线不改排班配置，但到期触点不再开火，有实例重新 ONLINE 后再继续调度
 - Admin 修改生效 cron 后自动关闭该开关
 - 非法 cron → `INVALID_DEFAULT_CRON` 警告，当作未声明处理，不插 / 不覆盖 schedule
 
