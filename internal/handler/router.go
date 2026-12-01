@@ -56,6 +56,7 @@ func NewRouter(d Deps) *App {
 	audits := service.NewAudits(d.Store)
 	overview := service.NewOverview(d.Store)
 	exec := service.NewExecutor(d.Store, d.Pepper, d.NodeID, d.Skew)
+	exec.SetSchedules(schedules)
 	hub := gateway.NewHub()
 	executions := service.NewExecutions(d.Store, hub, d.WebSocket.LeaseTTLDuration())
 	gw := gateway.NewServer(hub, exec, executions, d.WebSocket, d.Log)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/GlassJob/job-center/internal/model"
 	"github.com/GlassJob/job-center/internal/pkg/idgen"
+	"github.com/GlassJob/job-center/internal/pkg/jobmeta"
 	"github.com/GlassJob/job-center/internal/repository/mysql"
 )
 
@@ -33,6 +34,15 @@ func NewSchedules(store *mysql.Store) *Schedules {
 
 func (s *Schedules) SetHorizonGenerator(g HorizonGenerator) {
 	s.gen = g
+}
+
+// RefreshTriggersAfterCronChange 作废未来触发点并立即按新 cron 预生成。
+func (s *Schedules) RefreshTriggersAfterCronChange(ctx context.Context, sch *model.Schedule) {
+	if sch == nil {
+		return
+	}
+	s.invalidateFutureTriggers(ctx, sch.ID, "SCHEDULE_UPDATED")
+	s.requestGenerate(ctx, sch)
 }
 
 type CreateScheduleInput struct {
@@ -189,6 +199,11 @@ func (s *Schedules) Create(ctx context.Context, serviceID, jobID string, in Crea
 	if enabled && cron == "" {
 		return nil, Invalidf("启用时必须填写 Cron 表达式")
 	}
+	if cron != "" {
+		if err := jobmeta.ValidateCron(cron); err != nil {
+			return nil, Invalidf("Cron 表达式")
+		}
+	}
 	tz := "UTC"
 	if in.Timezone != nil {
 		tz = strings.TrimSpace(*in.Timezone)
@@ -197,6 +212,13 @@ func (s *Schedules) Create(ctx context.Context, serviceID, jobID string, in Crea
 		}
 	}
 	if err := validateJSONObject("默认参数", in.DefaultParams, true); err != nil {
+		return nil, err
+	}
+	job, err := s.store.GetJob(ctx, serviceID, jobID)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateJobDefaultParams(job, in.DefaultParams); err != nil {
 		return nil, err
 	}
 	if err := validateJSONObject("重试退避", in.RetryBackoff, true); err != nil {
@@ -372,6 +394,13 @@ func (s *Schedules) Patch(ctx context.Context, serviceID, jobID, id string, in P
 		if err := validateJSONObject("默认参数", in.DefaultParams, false); err != nil {
 			return nil, err
 		}
+		job, err := s.store.GetJob(ctx, serviceID, jobID)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateJobDefaultParams(job, in.DefaultParams); err != nil {
+			return nil, err
+		}
 		p.DefaultParams = in.DefaultParams
 		changed = true
 	}
@@ -459,6 +488,16 @@ func (s *Schedules) Patch(ctx context.Context, serviceID, jobID, id string, in P
 	if willEnable && strings.TrimSpace(willCron) == "" {
 		return nil, Invalidf("启用时必须填写 Cron 表达式")
 	}
+	if willCron != "" && willCron != cur.CronExpression {
+		if err := jobmeta.ValidateCron(willCron); err != nil {
+			return nil, Invalidf("Cron 表达式")
+		}
+	}
+	cronChanged := willCron != cur.CronExpression
+	if cronChanged {
+		src := model.ScheduleConfigSourceAdmin
+		p.ConfigSource = &src
+	}
 	if updatedBy == "" {
 		p.UpdatedBy = "admin"
 	}
@@ -483,6 +522,9 @@ func (s *Schedules) Patch(ctx context.Context, serviceID, jobID, id string, in P
 	}
 	if !disabled && (redefined || enabledOn) {
 		s.requestGenerate(ctx, sch)
+	}
+	if cronChanged {
+		_ = s.store.ClearExecutorCronPriority(ctx, jobID)
 	}
 
 	v := sch.View()

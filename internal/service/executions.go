@@ -78,6 +78,9 @@ func (s *Executions) ManualTrigger(ctx context.Context, serviceID, jobID, trigge
 	if len(params) == 0 || string(params) == "null" {
 		params = json.RawMessage(`{}`)
 	}
+	if err := validateJobParams(job, params); err != nil {
+		return nil, err
+	}
 	timeout := job.DefaultTimeoutSeconds
 	if timeout == 0 {
 		timeout = 300

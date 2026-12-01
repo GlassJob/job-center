@@ -150,6 +150,7 @@ type JobPatch struct {
 	IdempotencyVerified   *bool
 	DefaultTimeoutSeconds *uint
 	Status                *string
+	ExecutorCronPriority  *bool
 	BumpMetadataVersion   bool
 }
 
@@ -176,6 +177,9 @@ func (s *Store) PatchJob(ctx context.Context, serviceID, id string, p JobPatch) 
 	}
 	if p.Status != nil {
 		updates["status"] = *p.Status
+	}
+	if p.ExecutorCronPriority != nil {
+		updates["executor_cron_priority"] = *p.ExecutorCronPriority
 	}
 	if len(updates) == 0 {
 		return s.GetJob(ctx, serviceID, id)
@@ -267,4 +271,10 @@ func (s *Store) DeleteJob(ctx context.Context, serviceID, id string) error {
 		}
 		return nil
 	})
+}
+
+func (s *Store) ClearExecutorCronPriority(ctx context.Context, jobID string) error {
+	return s.db.WithContext(ctx).Model(&model.Job{}).
+		Where("id = ? AND executor_cron_priority = ?", jobID, true).
+		Update("executor_cron_priority", false).Error
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/GlassJob/job-center/internal/model"
 	"github.com/GlassJob/job-center/internal/pkg/auth"
+	"github.com/GlassJob/job-center/internal/pkg/cronpolicy"
 	"github.com/GlassJob/job-center/internal/pkg/idgen"
 	"github.com/GlassJob/job-center/internal/pkg/jobmeta"
 	"github.com/GlassJob/job-center/internal/pkg/netutil"
@@ -24,12 +24,15 @@ var (
 	ErrSessionStale = errors.New("session replaced")
 )
 
+const systemAuditClientID = "00000000-0000-0000-0000-000000000000"
+
 type Executor struct {
-	store  *mysql.Store
-	pepper string
-	nodeID string
-	skew   time.Duration
-	nonces *auth.NonceCache
+	store     *mysql.Store
+	schedules *Schedules
+	pepper    string
+	nodeID    string
+	skew      time.Duration
+	nonces    *auth.NonceCache
 }
 
 func NewExecutor(store *mysql.Store, pepper, nodeID string, skew time.Duration) *Executor {
@@ -43,6 +46,10 @@ func NewExecutor(store *mysql.Store, pepper, nodeID string, skew time.Duration) 
 		skew:   skew,
 		nonces: auth.NewNonceCache(10 * time.Minute),
 	}
+}
+
+func (s *Executor) SetSchedules(schedules *Schedules) {
+	s.schedules = schedules
 }
 
 // Session 连接内会话（auth 成功后持有）。
@@ -413,18 +420,32 @@ func (s *Executor) RegisterWithSession(ctx context.Context, sess *Session, req p
 			HandlerMajor:   uint(j.ver.Major),
 			SchemaHash:     j.hash,
 			MaxConcurrency: j.maxConc,
+			DeclaredCron:   j.cron,
 			RegisteredAt:   time.Now().UTC(),
 		})
-		warn, err := s.ensureDefaultSchedule(ctx, j.decl.Code, job.ID, j.cron, j.timeout, wasNew)
-		if err != nil {
-			return nil, err
-		}
-		if warn != nil {
-			ack.Warnings = append(ack.Warnings, *warn)
-		}
+		_ = wasNew
 	}
 	if err := s.store.ReplaceInstanceJobs(ctx, inst.ID, ijobs); err != nil {
 		return nil, err
+	}
+	for i, j := range jobs {
+		if err := s.store.RefreshJobDeclaredCron(ctx, accepted[i].JobID); err != nil {
+			return nil, err
+		}
+		if j.cron == nil {
+			continue
+		}
+		declared := *j.cron
+		accepted[i].DeclaredCron = &declared
+		effective, overwritten, warn, err := s.applyDefaultCron(ctx, j.decl.Code, accepted[i].JobID, declared, j.timeout)
+		if err != nil {
+			return nil, err
+		}
+		accepted[i].EffectiveCron = ptrNonEmpty(effective)
+		accepted[i].Overwritten = ptrBool(overwritten)
+		if warn != nil {
+			ack.Warnings = append(ack.Warnings, *warn)
+		}
 	}
 
 	sess.InstanceID = inst.ID
@@ -441,51 +462,93 @@ func (s *Executor) RegisterWithSession(ctx context.Context, sess *Session, req p
 	return ack, nil
 }
 
-func (s *Executor) ensureDefaultSchedule(ctx context.Context, jobCode, jobID string, cron *string, timeout uint, _ bool) (*protocol.JobIssue, error) {
-	existing, err := s.store.GetScheduleByJobAndCode(ctx, jobID, "default")
-	if errors.Is(err, mysql.ErrNotFound) {
-		if cron == nil {
-			return nil, nil
-		}
-		to := timeout
-		if to == 0 {
-			to = 300
-		}
-		sch := &model.Schedule{
-			ID:             idgen.New(),
-			JobID:          jobID,
-			Code:           "default",
-			Name:           "default",
-			Enabled:        true,
-			ManualEnabled:  true,
-			CronExpression: *cron,
-			Timezone:       "UTC",
-			TimeoutSeconds: to,
-			ConfigSource:   model.ScheduleConfigSourceDefault,
-			UpdatedBy:      "executor-register",
-		}
-		if err := s.store.CreateSchedule(ctx, sch); err != nil {
-			if errors.Is(err, mysql.ErrConflict) {
-				return nil, nil
-			}
-			return nil, err
-		}
-		return nil, nil
-	}
+func (s *Executor) applyDefaultCron(ctx context.Context, jobCode, jobID, declared string, timeout uint) (effective string, overwritten bool, warn *protocol.JobIssue, err error) {
+	job, err := s.store.GetJobByID(ctx, jobID)
 	if err != nil {
+		return "", false, nil, err
+	}
+	online, err := s.store.ListOnlineDeclaredCrons(ctx, jobID)
+	if err != nil {
+		return "", false, nil, err
+	}
+	existing, err := s.store.GetScheduleByJobAndCode(ctx, jobID, "default")
+	if err != nil && !errors.Is(err, mysql.ErrNotFound) {
+		return "", false, nil, err
+	}
+	var current string
+	if existing != nil {
+		current = existing.CronExpression
+	}
+	d := cronpolicy.Decide(job.ExecutorCronPriority, current, declared, online)
+	switch d.Action {
+	case cronpolicy.ActionInit:
+		sch, ierr := s.insertDefaultSchedule(ctx, jobID, declared, timeout)
+		if ierr != nil {
+			return "", false, nil, ierr
+		}
+		s.refreshTriggers(ctx, sch)
+		return declared, false, nil, nil
+	case cronpolicy.ActionOverwrite:
+		updated, oerr := s.store.OverwriteScheduleCron(ctx, jobID, existing.ID, declared, "executor-register")
+		if oerr != nil {
+			return current, false, nil, oerr
+		}
+		s.refreshTriggers(ctx, updated)
+		_ = s.store.InsertAudit(ctx, mysql.AuditRow{
+			ClientID:     systemAuditClientID,
+			OperatorName: "executor-register",
+			Action:       "schedule.overwrite_default_cron",
+			Permission:   "job.schedule.manage",
+			ResourceType: "schedule",
+			ResourceID:   existing.ID,
+			Before:       map[string]any{"cron_expression": current},
+			After:        map[string]any{"cron_expression": declared, "job_id": jobID},
+			Result:       "SUCCESS",
+		})
+		return declared, true, nil, nil
+	case cronpolicy.ActionConflict:
+		return current, false, &protocol.JobIssue{JobCode: jobCode, Code: d.WarningCode, Message: d.Message}, nil
+	default:
+		return current, false, nil, nil
+	}
+}
+
+func (s *Executor) insertDefaultSchedule(ctx context.Context, jobID, cron string, timeout uint) (*model.Schedule, error) {
+	to := timeout
+	if to == 0 {
+		to = 300
+	}
+	sch := &model.Schedule{
+		ID:             idgen.New(),
+		JobID:          jobID,
+		Code:           "default",
+		Name:           "default",
+		Enabled:        true,
+		ManualEnabled:  true,
+		CronExpression: cron,
+		Timezone:       "UTC",
+		TimeoutSeconds: to,
+		ConfigSource:   model.ScheduleConfigSourceDefault,
+		UpdatedBy:      "executor-register",
+	}
+	if err := s.store.CreateSchedule(ctx, sch); err != nil {
+		if errors.Is(err, mysql.ErrConflict) {
+			existing, gerr := s.store.GetScheduleByJobAndCode(ctx, jobID, "default")
+			if gerr != nil {
+				return nil, gerr
+			}
+			return existing, nil
+		}
 		return nil, err
 	}
-	if existing.ConfigSource == model.ScheduleConfigSourceAdmin {
-		return nil, nil
+	return sch, nil
+}
+
+func (s *Executor) refreshTriggers(ctx context.Context, sch *model.Schedule) {
+	if s.schedules == nil || sch == nil {
+		return
 	}
-	if cron != nil && existing.CronExpression != "" && existing.CronExpression != *cron {
-		return &protocol.JobIssue{
-			JobCode: jobCode,
-			Code:    "DEFAULT_CRON_CONFLICT",
-			Message: fmt.Sprintf("schedule default cron in db=%q reported=%q; not overwritten", existing.CronExpression, *cron),
-		}, nil
-	}
-	return nil, nil
+	s.schedules.RefreshTriggersAfterCronChange(ctx, sch)
 }
 
 func (s *Executor) HeartbeatWithSession(ctx context.Context, sess *Session, req protocol.HeartbeatRequest) (*protocol.HeartbeatResponse, error) {
@@ -526,8 +589,15 @@ func (s *Executor) Disconnect(ctx context.Context, sess *Session) error {
 	if sess == nil || sess.InstanceID == "" {
 		return nil
 	}
+	jobIDs, err := s.store.ListJobIDsByInstance(ctx, sess.InstanceID)
+	if err != nil {
+		return err
+	}
 	if err := s.store.MarkInstanceDisconnected(ctx, sess.InstanceID, sess.SessionEpoch, model.InstanceStatusOffline); err != nil {
 		return err
+	}
+	for _, jobID := range jobIDs {
+		_ = s.store.RefreshJobDeclaredCron(ctx, jobID)
 	}
 	return nil
 }
