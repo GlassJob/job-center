@@ -264,6 +264,7 @@ func (s *Store) OverwriteScheduleCron(ctx context.Context, jobID, id, cron, upda
 		Where("id = ? AND job_id = ?", id, jobID).
 		Updates(map[string]any{
 			"cron_expression": cron,
+			"enabled":         true,
 			"updated_by":      updatedBy,
 			"version":         gorm.Expr("version + 1"),
 		})
@@ -275,6 +276,26 @@ func (s *Store) OverwriteScheduleCron(ctx context.Context, jobID, id, cron, upda
 			return nil, err
 		}
 		return nil, ErrNotFound
+	}
+	return s.GetSchedule(ctx, jobID, id)
+}
+
+func (s *Store) DisableSchedule(ctx context.Context, jobID, id, updatedBy string) (*model.Schedule, error) {
+	res := s.db.WithContext(ctx).Model(&model.Schedule{}).
+		Where("id = ? AND job_id = ? AND enabled = ?", id, jobID, true).
+		Updates(map[string]any{
+			"enabled":    false,
+			"updated_by": updatedBy,
+			"version":    gorm.Expr("version + 1"),
+		})
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		if _, err := s.GetSchedule(ctx, jobID, id); err != nil {
+			return nil, err
+		}
+		return s.GetSchedule(ctx, jobID, id)
 	}
 	return s.GetSchedule(ctx, jobID, id)
 }
