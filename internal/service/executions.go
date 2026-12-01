@@ -152,11 +152,11 @@ func (s *Executions) afterNoCapacity(ctx context.Context, exec *model.Execution,
 	}
 	if !has {
 		_ = s.store.UpdateExecutionFields(ctx, exec.ID, map[string]any{
-			"status":         model.ExecStatusFailed,
-			"finished_at":    now,
-			"status_reason":  "NO_ONLINE_INSTANCE",
-			"error_code":     "NO_ONLINE_INSTANCE",
-			"error_message":  "无在线实例可执行该任务",
+			"status":        model.ExecStatusFailed,
+			"finished_at":   now,
+			"status_reason": "NO_ONLINE_INSTANCE",
+			"error_code":    "NO_ONLINE_INSTANCE",
+			"error_message": "无在线实例可执行该任务",
 		})
 		return &TriggerExecutionResult{
 			ExecutionID: exec.ID,
@@ -182,6 +182,7 @@ type CronTriggerResult struct {
 	AttemptID   string
 	InstanceID  string
 	Skipped     bool
+	Deferred    bool
 	SkipReason  string
 	Replay      bool
 	Message     string
@@ -209,6 +210,14 @@ func (s *Executions) CronTrigger(ctx context.Context, scheduleID string, fireAt 
 	}
 	if job.Status != model.JobStatusActive || !job.Enabled {
 		return &CronTriggerResult{Skipped: true, SkipReason: "JOB_NOT_ACTIVE"}, nil
+	}
+
+	has, err := s.store.HasOnlineInstanceForJob(ctx, job.ServiceID, job.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !has {
+		return &CronTriggerResult{Deferred: true, SkipReason: "NO_ONLINE_INSTANCE", Message: "no online instance; trigger held"}, nil
 	}
 
 	if existing, err := s.store.GetExecutionByScheduleTick(ctx, scheduleID, fireAt); err == nil {
@@ -308,6 +317,14 @@ func (s *Executions) CronTrigger(ctx context.Context, scheduleID string, fireAt 
 
 	inst, err := s.store.PickOnlineInstanceForJob(ctx, job.ServiceID, job.ID, "")
 	if errors.Is(err, mysql.ErrNotFound) {
+		has, herr := s.store.HasOnlineInstanceForJob(ctx, job.ServiceID, job.ID)
+		if herr != nil {
+			return nil, herr
+		}
+		if !has {
+			_ = s.store.DeletePendingExecution(ctx, exec.ID)
+			return &CronTriggerResult{Deferred: true, SkipReason: "NO_ONLINE_INSTANCE", Message: "no online instance; trigger held"}, nil
+		}
 		out, err := s.afterNoCapacity(ctx, exec, time.Now().UTC())
 		if err != nil {
 			return nil, err
@@ -957,12 +974,12 @@ func (s *Executions) OnCompleted(ctx context.Context, instanceID string, msg pro
 	}
 	_ = s.store.UpdateAttemptFields(ctx, a.ID, fields)
 	_ = s.store.UpdateExecutionFields(ctx, a.ExecutionID, map[string]any{
-		"status":        model.ExecStatusSucceeded,
-		"finished_at":   finished,
-		"result":        []byte(result),
+		"status":         model.ExecStatusSucceeded,
+		"finished_at":    finished,
+		"result":         []byte(result),
 		"result_summary": truncate(string(result), 500),
-		"error_code":    "",
-		"error_message": "",
+		"error_code":     "",
+		"error_message":  "",
 	})
 	if len(msg.NextState) > 0 && string(msg.NextState) != "null" {
 		_ = s.persistRuntimeState(ctx, a.JobID, a.ExecutionID, msg.NextState)
@@ -1177,11 +1194,11 @@ func (s *Executions) finalizeFailed(ctx context.Context, a *model.Attempt, finis
 	}
 	_ = s.store.UpdateAttemptFields(ctx, a.ID, fields)
 	_ = s.store.UpdateExecutionFields(ctx, a.ExecutionID, map[string]any{
-		"status":         model.ExecStatusFailed,
-		"finished_at":    finished,
-		"status_reason":  reason,
-		"error_code":     errCode,
-		"error_message":  truncate(errMsg, 2000),
+		"status":        model.ExecStatusFailed,
+		"finished_at":   finished,
+		"status_reason": reason,
+		"error_code":    errCode,
+		"error_message": truncate(errMsg, 2000),
 	})
 	if a.InstanceID != nil {
 		_ = s.store.AdjustInstanceRunning(ctx, *a.InstanceID, -1)

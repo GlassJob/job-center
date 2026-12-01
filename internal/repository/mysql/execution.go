@@ -37,6 +37,12 @@ func (s *Store) CreateExecution(ctx context.Context, e *model.Execution) error {
 	return s.db.WithContext(ctx).Create(e).Error
 }
 
+func (s *Store) DeletePendingExecution(ctx context.Context, id string) error {
+	return s.db.WithContext(ctx).
+		Where("id = ? AND status = ?", id, model.ExecStatusPending).
+		Delete(&model.Execution{}).Error
+}
+
 func (s *Store) CreateAttempt(ctx context.Context, a *model.Attempt) error {
 	return s.db.WithContext(ctx).Create(a).Error
 }

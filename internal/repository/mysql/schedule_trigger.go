@@ -12,6 +12,15 @@ import (
 )
 
 // ListTriggersFilter Admin 触点列表过滤。
+
+// jobHasOnlineInstanceSQL 与 ClaimDueTriggers / EarliestPendingFireAt 共用：
+// 只有至少一台 ONLINE 且已注册该 Job 的实例时，到期触点才可被认领。
+const jobHasOnlineInstanceSQL = `EXISTS (
+	SELECT 1 FROM instance_jobs ij
+	INNER JOIN instances i ON i.id = ij.instance_id
+	WHERE ij.job_id = sch.job_id AND i.status = ?
+)`
+
 type ListTriggersFilter struct {
 	ScheduleID string
 	JobID      string
@@ -185,12 +194,16 @@ func (s *Store) NextPendingFireAt(ctx context.Context, scheduleID string, after 
 	return &t.FireAt, nil
 }
 
-// EarliestPendingFireAt 全局最早 PENDING 触点；无则 nil。
+// EarliestPendingFireAt 全局最早「当前可派发」的 PENDING 触点（对应 Job 至少有一台 ONLINE 实例）；无则 nil。
 func (s *Store) EarliestPendingFireAt(ctx context.Context) (*time.Time, error) {
 	var t model.ScheduleTrigger
 	err := s.db.WithContext(ctx).
-		Where("status = ?", model.TriggerPending).
-		Order("fire_at ASC").
+		Table("schedule_triggers AS st").
+		Select("st.*").
+		Joins("INNER JOIN schedules AS sch ON sch.id = st.schedule_id").
+		Where("st.status = ?", model.TriggerPending).
+		Where(jobHasOnlineInstanceSQL, model.InstanceStatusOnline).
+		Order("st.fire_at ASC").
 		Limit(1).
 		Take(&t).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -213,9 +226,13 @@ func (s *Store) ClaimDueTriggers(ctx context.Context, nodeID string, now time.Ti
 	var claimed []model.ScheduleTrigger
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var rows []model.ScheduleTrigger
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("status = ? AND fire_at <= ?", model.TriggerPending, now).
-			Order("fire_at ASC").
+		err := tx.Table("schedule_triggers AS st").
+			Select("st.*").
+			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Joins("INNER JOIN schedules AS sch ON sch.id = st.schedule_id").
+			Where("st.status = ? AND st.fire_at <= ?", model.TriggerPending, now).
+			Where(jobHasOnlineInstanceSQL, model.InstanceStatusOnline).
+			Order("st.fire_at ASC").
 			Limit(limit).
 			Find(&rows).Error
 		if err != nil {
@@ -259,6 +276,17 @@ func (s *Store) MarkTriggerSkipped(ctx context.Context, id, reason string) error
 		Updates(map[string]any{
 			"status":      model.TriggerSkipped,
 			"skip_reason": reason,
+		}).Error
+}
+
+func (s *Store) ReleaseClaimedTrigger(ctx context.Context, id string) error {
+	return s.db.WithContext(ctx).Model(&model.ScheduleTrigger{}).
+		Where("id = ? AND status = ?", id, model.TriggerClaimed).
+		Updates(map[string]any{
+			"status":      model.TriggerPending,
+			"claimed_by":  nil,
+			"claimed_at":  nil,
+			"claim_until": nil,
 		}).Error
 }
 

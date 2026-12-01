@@ -143,7 +143,7 @@ func (s *Scheduler) claimLoop(ctx context.Context) {
 			continue // 排空 due
 		}
 
-		// 有 PENDING：睡到 fire_at - lead；无 PENDING：只等 WakeClaim（Generate/排班变更），不再轮询扫库。
+		// 有可派发的 PENDING（对应 Job 至少一台 ONLINE 实例）：睡到 fire_at - lead；否则只等 WakeClaim（Generate/排班变更/实例上线），不再轮询扫库。
 		next, err := s.store.EarliestPendingFireAt(ctx)
 		if err != nil {
 			s.log.Error("earliest pending fire", "err", err)
@@ -426,6 +426,10 @@ func (s *Scheduler) handleClaimed(ctx context.Context, tr *model.ScheduleTrigger
 	if err != nil {
 		s.log.Warn("cron trigger", "trigger_id", tr.ID, "schedule_id", tr.ScheduleID, "err", err)
 		_ = s.store.MarkTriggerSkipped(ctx, tr.ID, "CRON_TRIGGER_ERROR")
+		return
+	}
+	if res.Deferred {
+		_ = s.store.ReleaseClaimedTrigger(ctx, tr.ID)
 		return
 	}
 	if res.Skipped {
