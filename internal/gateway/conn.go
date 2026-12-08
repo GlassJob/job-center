@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -207,7 +208,28 @@ func (c *Conn) onRegister(ctx context.Context, env *protocol.Envelope) error {
 		}
 		return c.sendError("REGISTER_FAILED", err.Error(), true, env.MessageID)
 	}
+	if msg := formatJobIssues(ack.RejectedJobs); msg != "" {
+		c.log.Warn("register rejected jobs", "rejected", msg)
+	}
+	if msg := formatJobIssues(ack.Warnings); msg != "" {
+		c.log.Warn("register warnings", "warnings", msg)
+	}
 	return c.reply(protocol.TypeServiceRegisterAck, env.MessageID, ack)
+}
+
+func formatJobIssues(items []protocol.JobIssue) string {
+	if len(items) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(items))
+	for _, item := range items {
+		line := strings.TrimSpace(item.JobCode + " " + item.Code)
+		if item.Message != "" {
+			line += ": " + item.Message
+		}
+		parts = append(parts, strings.TrimSpace(line))
+	}
+	return strings.Join(parts, "; ")
 }
 
 func (c *Conn) onHeartbeat(ctx context.Context, env *protocol.Envelope) error {

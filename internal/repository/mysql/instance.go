@@ -155,7 +155,7 @@ func (s *Store) ListInstances(ctx context.Context, serviceID, keyword, status st
 func (s *Store) ListInstanceJobViews(ctx context.Context, instanceID string) ([]model.InstanceJobView, error) {
 	var rows []model.InstanceJobView
 	err := s.db.WithContext(ctx).Table("instance_jobs AS ij").
-		Select("ij.job_id, j.code AS job_code, ij.handler_version, ij.max_concurrency, ij.declared_cron, ij.registered_at").
+		Select("ij.job_id, j.code AS job_code, COALESCE(j.name,'') AS job_name, ij.handler_version, ij.max_concurrency, ij.declared_cron, ij.registered_at").
 		Joins("LEFT JOIN jobs AS j ON j.id = ij.job_id").
 		Where("ij.instance_id = ?", instanceID).
 		Order("j.code ASC").
@@ -283,6 +283,21 @@ func (s *Store) UpsertInstanceOnRegister(ctx context.Context, in RegisterInstanc
 		return nil
 	})
 	return out, err
+}
+
+// SetRegisterIssues 记下最近一次注册的拒绝与警告。issues 为空时清空，避免旧错误一直留在页面上。
+func (s *Store) SetRegisterIssues(ctx context.Context, instanceID string, issues model.RegisterIssues) error {
+	var value any
+	if len(issues) == 0 {
+		value = nil
+	} else {
+		raw, err := json.Marshal(issues)
+		if err != nil {
+			return err
+		}
+		value = string(raw)
+	}
+	return s.db.WithContext(ctx).Model(&model.Instance{}).Where("id = ?", instanceID).Update("register_issues", value).Error
 }
 
 func (s *Store) ReplaceInstanceJobs(ctx context.Context, instanceID string, jobs []model.InstanceJob) error {

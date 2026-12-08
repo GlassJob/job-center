@@ -249,9 +249,10 @@ func (s *Executor) RegisterWithSession(ctx context.Context, sess *Session, req p
 			reject("JOB_NOT_ALLOWED", "credential is not allowed to register this job_code")
 			continue
 		}
-		ver, err := jobmeta.ParseVersion(strings.TrimSpace(j.HandlerVersion))
+		rawVer := strings.TrimSpace(j.HandlerVersion)
+		ver, err := jobmeta.ParseVersion(rawVer)
 		if err != nil {
-			reject("INVALID_VERSION", err.Error())
+			reject("INVALID_VERSION", "处理版本 "+strconv.Quote(rawVer)+" 无效，须写成 1.2.3 这种形式，不能带前缀 v")
 			continue
 		}
 		canon, hash, err := jobmeta.NormalizeSchema(j.ParamsSchema)
@@ -469,8 +470,29 @@ func (s *Executor) RegisterWithSession(ctx context.Context, sess *Session, req p
 	ack.SessionEpoch = int64(inst.SessionEpoch)
 	ack.InstanceStatus = inst.Status
 	ack.AcceptedJobs = accepted
+	if err := s.store.SetRegisterIssues(ctx, inst.ID, registerIssues(ack)); err != nil {
+		return nil, err
+	}
 	s.wakeClaim()
 	return ack, nil
+}
+
+func registerIssues(ack *protocol.RegisterResponse) model.RegisterIssues {
+	if ack == nil {
+		return nil
+	}
+	issues := make(model.RegisterIssues, 0, len(ack.RejectedJobs)+len(ack.Warnings))
+	for _, item := range ack.RejectedJobs {
+		issues = append(issues, model.RegisterIssue{
+			Kind: "rejected", JobCode: item.JobCode, Code: item.Code, Message: item.Message,
+		})
+	}
+	for _, item := range ack.Warnings {
+		issues = append(issues, model.RegisterIssue{
+			Kind: "warning", JobCode: item.JobCode, Code: item.Code, Message: item.Message,
+		})
+	}
+	return issues
 }
 
 type defaultCronResult struct {

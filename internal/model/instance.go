@@ -39,6 +39,7 @@ type Instance struct {
 	GatewayNodeID   string         `gorm:"column:gateway_node_id"`
 	ConnectionID    string         `gorm:"column:connection_id"`
 	Metadata        map[string]any `gorm:"column:metadata;serializer:json"`
+	RegisterIssues  RegisterIssues `gorm:"column:register_issues"`
 	CreatedAt       time.Time      `gorm:"column:created_at"`
 	UpdatedAt       time.Time      `gorm:"column:updated_at"`
 }
@@ -48,6 +49,7 @@ func (Instance) TableName() string { return "instances" }
 type InstanceJobView struct {
 	JobID          string    `json:"job_id"`
 	JobCode        string    `json:"job_code"`
+	JobName        string    `json:"job_name,omitempty" gorm:"column:job_name"`
 	HandlerVersion string    `json:"handler_version"`
 	MaxConcurrency *uint     `json:"max_concurrency,omitempty"`
 	DeclaredCron   *string   `json:"declared_cron,omitempty"`
@@ -84,6 +86,7 @@ type InstanceView struct {
 	RunningCount    uint              `json:"running_count"`
 	GatewayNodeID   string            `json:"gateway_node_id,omitempty"`
 	Metadata        map[string]any    `json:"metadata,omitempty"`
+	RegisterIssues  RegisterIssues    `json:"register_issues,omitempty"`
 	CreatedAt       time.Time         `json:"created_at"`
 	UpdatedAt       time.Time         `json:"updated_at"`
 	Jobs            []InstanceJobView `json:"jobs,omitempty"`
@@ -97,6 +100,10 @@ func (i Instance) View(jobs []InstanceJobView) InstanceView {
 	if jobs == nil {
 		jobs = []InstanceJobView{}
 	}
+	issues := i.RegisterIssues
+	if len(issues) == 0 {
+		issues = nil
+	}
 	return InstanceView{
 		ID: i.ID, ServiceID: i.ServiceID, InstanceKey: i.InstanceKey,
 		SessionID: i.SessionID, SessionEpoch: i.SessionEpoch, Environment: i.Environment,
@@ -106,7 +113,8 @@ func (i Instance) View(jobs []InstanceJobView) InstanceView {
 		BuildTime: i.BuildTime, StartedAt: i.StartedAt, RegisteredAt: i.RegisteredAt,
 		ConnectedAt: i.ConnectedAt, DisconnectedAt: i.DisconnectedAt, LastHeartbeatAt: i.LastHeartbeatAt,
 		Status: i.Status, MaxConcurrency: i.MaxConcurrency, RunningCount: i.RunningCount,
-		GatewayNodeID: i.GatewayNodeID, Metadata: meta, CreatedAt: i.CreatedAt, UpdatedAt: i.UpdatedAt,
+		GatewayNodeID: i.GatewayNodeID, Metadata: meta, RegisterIssues: issues,
+		CreatedAt: i.CreatedAt, UpdatedAt: i.UpdatedAt,
 		Jobs: jobs,
 	}
 }
