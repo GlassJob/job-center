@@ -140,6 +140,10 @@ func (s SecurityConfig) TimestampSkew() time.Duration {
 type LogConfig struct {
 	Level  string `mapstructure:"level"`
 	Format string `mapstructure:"format"`
+	// Dir 日志目录；相对路径相对 WorkingDirectory。默认 logs；空字符串表示仅 stdout。
+	Dir string `mapstructure:"dir"`
+	// MaxAgeDays 按天日志留存天数；<=0 不自动删除。默认 7。
+	MaxAgeDays int `mapstructure:"max_age_days"`
 }
 
 // Load 读取 YAML，并用 JC_* 环境变量覆盖（Viper AutomaticEnv）。
@@ -162,6 +166,8 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("websocket.lease_ttl", "30s")
 	v.SetDefault("log.level", "info")
 	v.SetDefault("log.format", "json")
+	v.SetDefault("log.dir", "logs")
+	v.SetDefault("log.max_age_days", 7)
 	v.SetDefault("scheduler.enabled", true)
 	v.SetDefault("scheduler.generate_interval", "24h")
 	v.SetDefault("scheduler.claim_interval", "5s") // 兼容旧字段：作 claim_max_idle
@@ -182,6 +188,8 @@ func Load(path string) (*Config, error) {
 	_ = v.BindEnv("security.bootstrap_client_secret", "JC_BOOTSTRAP_CLIENT_SECRET")
 	_ = v.BindEnv("node_id", "JC_NODE_ID")
 	_ = v.BindEnv("log.level", "JC_LOG_LEVEL")
+	_ = v.BindEnv("log.dir", "JC_LOG_DIR")
+	_ = v.BindEnv("log.max_age_days", "JC_LOG_MAX_AGE_DAYS")
 
 	if path != "" {
 		v.SetConfigFile(path)

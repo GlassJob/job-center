@@ -39,7 +39,7 @@ type Instance struct {
 	GatewayNodeID   string         `gorm:"column:gateway_node_id"`
 	ConnectionID    string         `gorm:"column:connection_id"`
 	Metadata        map[string]any `gorm:"column:metadata;serializer:json"`
-	RegisterIssues  RegisterIssues `gorm:"column:register_issues"`
+	RegisterIssues  RegisterIssues `gorm:"column:register_issues;serializer:json"`
 	CreatedAt       time.Time      `gorm:"column:created_at"`
 	UpdatedAt       time.Time      `gorm:"column:updated_at"`
 }

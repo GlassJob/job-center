@@ -33,11 +33,12 @@ job-center/
 │   └── pkg/             # database、auth、log、idgen、clock
 ├── test/integration/
 ├── deployments/
+│   ├── systemd/         # job-center.service + install.sh
+│   └── docker/          # docker-compose + 示例 config.yaml
 ├── scripts/
 ├── docs/
 ├── go.mod
-├── Makefile
-├── Dockerfile
+├── Dockerfile           # 多阶段构建 → distroless 镜像
 └── README.md
 ```
 
@@ -160,6 +161,15 @@ flowchart LR
 - 完整 CATCH_UP 多火
 - 可选 mTLS / 短期 session token / 节点级授权
 - Prometheus、OpenAPI、Makefile/Dockerfile 完善
+
+## 部署
+
+- **线上目录**：与发布包同级的 `job-center`（目录必须已存在；`bin/job-center` + `config.yaml` 同目录）
+- **应用日志**：按天写 `logs/app/YYYY-MM-DD.log`；ERROR+ 写 `logs/error/YYYY-MM-DD.log`（`log.max_age_days` 默认 7）
+- **Windows 一键打包**：`.\deployments\pack-release.ps1`（可选 `-Arch arm64` / `-Version v0.1.0`）→ 仅产出 `dist/job-center-linux-*.zip`
+- **systemd**：`install.sh` 更新备份旧 bin；空 secret 时 `gen-secret` 写入配置；DSN 已配时 `bootstrap` 创建管理端并在终端打印 `client_id` + `secret`（不进应用日志）
+- **CLI**：`job-center gen-secret`；`job-center bootstrap -config ...`
+- **Docker**：根目录 `Dockerfile`（distroless）；本地联调 `docker compose -f deployments/docker/docker-compose.yml up --build`
 
 ## 不做（当前阶段）
 

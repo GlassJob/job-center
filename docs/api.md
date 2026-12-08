@@ -83,7 +83,7 @@ Rotate 会重新生成 `secret`/`secret_enc`/`secret_hash`；旧行无 `secret_e
 
 List query：`page` / `limit` / `status`（`ONLINE`\|`OFFLINE`\|`DRAINING`\|`SUSPECT`\|`REGISTERING`）/ `keyword`（匹配 id、instance_key、hostname、ip）/ 全局列表另支持 `service_id`。
 
-响应字段要点：`instance_key`、`status`、`running_count` / `max_concurrency`、`last_heartbeat_at`、`jobs[]`（`job_id` / `job_code` / `handler_version`）；全局列表含 `service_code` / `service_name`。  
+响应字段要点：`instance_key`、`status`、`running_count` / `max_concurrency`、`last_heartbeat_at`、`jobs[]`（`job_id` / `job_code` / `job_name` / `handler_version`）；全局列表含 `service_code` / `service_name`。  
 实例由 Executor WS 自注册，本轮不提供创建/踢线等写接口。
 
 ---

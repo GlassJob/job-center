@@ -1,0 +1,34 @@
+[Unit]
+Description=GlassJob Job Center
+Documentation=https://github.com/GlassJob/job-center
+After=network-online.target mysql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=job-center
+Group=job-center
+WorkingDirectory=/var/www/job-center
+ExecStart=/var/www/job-center/bin/job-center -config /var/www/job-center/config.yaml
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=20s
+KillMode=mixed
+KillSignal=SIGTERM
+
+# 安全加固（按环境可再收紧）
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/www/job-center
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

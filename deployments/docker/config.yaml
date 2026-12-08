@@ -1,0 +1,42 @@
+node_id: jc-docker-1
+
+http:
+  addr: ":8080"
+
+database:
+  dsn: "job_center:job_center@tcp(mysql:3306)/job_center?parseTime=true&loc=UTC"
+  max_open_conns: 20
+  max_idle_conns: 10
+  conn_max_lifetime: 1h
+
+security:
+  credential_pepper: "docker-dev-pepper-change-me-32bytes!!"
+  timestamp_skew_seconds: 300
+  bootstrap_client_secret: "docker-bootstrap-secret-change-me-xxxxx"
+  bootstrap_client_name: bootstrap
+
+websocket:
+  auth_timeout: 10s
+  ping_interval: 20s
+  ping_timeout: 60s
+  write_timeout: 10s
+  max_message_bytes: 1048576
+  send_queue_size: 64
+  heartbeat_interval: 10s
+  lease_ttl: 30s
+
+scheduler:
+  enabled: true
+  generate_interval: 24h
+  claim_lead: 1s
+  queue_interval: 2s
+  horizon: 168h
+  claim_batch: 50
+  queue_batch: 50
+  claim_ttl: 30s
+
+log:
+  level: info
+  format: json
+  dir: logs
+  max_age_days: 7

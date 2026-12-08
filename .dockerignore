@@ -1,0 +1,12 @@
+.git
+.gitignore
+**/*_test.go
+**/testdata/
+docs/
+scripts/
+deployments/
+configs/local.yaml
+*.md
+.idea/
+.vscode/
+data/

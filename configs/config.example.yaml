@@ -14,7 +14,7 @@ security:
   # 必填：用于 secret 哈希与 AES 加密
   credential_pepper: "change-me-to-a-long-random-string"
   timestamp_skew_seconds: 300
-  # 仅当 clients 表为空时生效；明文 secret 只打印一次
+  # 仅当 clients 表为空时生效；可用 `job-center gen-secret` 生成；install.sh 为空时会自动写入
   bootstrap_client_secret: ""
   bootstrap_client_name: bootstrap
 
@@ -44,3 +44,5 @@ scheduler:
 log:
   level: info
   format: json
+  dir: logs # 写入 logs/app 与 logs/error；空则仅 stdout
+  max_age_days: 180 # <=0 不自动删除
