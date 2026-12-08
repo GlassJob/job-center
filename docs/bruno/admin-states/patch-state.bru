@@ -12,7 +12,7 @@ patch {
 
 body:json {
   {
-    "version": 1,
+    "version": 2,
     "value": {
       "cursor": "100",
       "watermark": "2026-01-01T00:00:00Z"
@@ -20,12 +20,12 @@ body:json {
   }
 }
 
-docs {
-  `version` 为 CAS 期望版本（当前值）；成功后响应里 version+1。
-}
-
 script:post-response {
   if (res.status === 200 && res.body && res.body.data && res.body.data.version != null) {
     bru.setEnvVar('state_version', String(res.body.data.version));
   }
+}
+
+docs {
+  `version` 为 CAS 期望版本（当前值）；成功后响应里 version+1。
 }

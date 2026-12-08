@@ -12,7 +12,7 @@ patch {
 
 body:json {
   {
-    "version": 0,
+    "version": 1,
     "name": "Hourly run (renamed)",
     "enabled": true,
     "cron_expression": "0 0 * * * *",
@@ -20,12 +20,12 @@ body:json {
   }
 }
 
-docs {
-  `version` 为 CAS 期望版本；成功后响应 version+1。
-}
-
 script:post-response {
   if (res.status === 200 && res.body && res.body.data && res.body.data.version != null) {
     bru.setEnvVar('schedule_version', String(res.body.data.version));
   }
+}
+
+docs {
+  `version` 为 CAS 期望版本；成功后响应 version+1。
 }
