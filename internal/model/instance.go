@@ -47,13 +47,14 @@ type Instance struct {
 func (Instance) TableName() string { return "instances" }
 
 type InstanceJobView struct {
-	JobID          string    `json:"job_id"`
-	JobCode        string    `json:"job_code"`
-	JobName        string    `json:"job_name,omitempty" gorm:"column:job_name"`
-	HandlerVersion string    `json:"handler_version"`
-	MaxConcurrency *uint     `json:"max_concurrency,omitempty"`
-	DeclaredCron   *string   `json:"declared_cron,omitempty"`
-	RegisteredAt   time.Time `json:"registered_at"`
+	JobID            string    `json:"job_id"`
+	JobCode          string    `json:"job_code"`
+	JobName          string    `json:"job_name,omitempty" gorm:"column:job_name"`
+	HandlerVersion   string    `json:"handler_version"`
+	MaxConcurrency   *uint     `json:"max_concurrency,omitempty"`
+	DeclaredCron     *string   `json:"declared_cron,omitempty"`
+	DeclaredTimezone *string   `json:"declared_timezone,omitempty"`
+	RegisteredAt     time.Time `json:"registered_at"`
 }
 
 type InstanceView struct {
@@ -120,15 +121,20 @@ func (i Instance) View(jobs []InstanceJobView) InstanceView {
 }
 
 type InstanceJob struct {
-	ID             string    `gorm:"column:id;primaryKey"`
-	InstanceID     string    `gorm:"column:instance_id"`
-	JobID          string    `gorm:"column:job_id"`
-	HandlerVersion string    `gorm:"column:handler_version"`
-	HandlerMajor   uint      `gorm:"column:handler_major"`
-	SchemaHash     string    `gorm:"column:schema_hash"`
-	MaxConcurrency *uint     `gorm:"column:max_concurrency"`
-	DeclaredCron   *string   `gorm:"column:declared_cron"`
-	RegisteredAt   time.Time `gorm:"column:registered_at"`
+	ID                   string    `gorm:"column:id;primaryKey"`
+	InstanceID           string    `gorm:"column:instance_id"`
+	JobID                string    `gorm:"column:job_id"`
+	HandlerVersion       string    `gorm:"column:handler_version"`
+	HandlerMajor         uint      `gorm:"column:handler_major"`
+	SchemaHash           string    `gorm:"column:schema_hash"`
+	MaxConcurrency       *uint     `gorm:"column:max_concurrency"`
+	DeclaredCron         *string   `gorm:"column:declared_cron"`
+	DeclaredTimezone     *string   `gorm:"column:declared_timezone"`
+	DeclaredDataScope    *string   `gorm:"column:declared_data_scope"`
+	DeclaredCompensation *string   `gorm:"column:declared_compensation"`
+	DeclaredCancellable  *bool     `gorm:"column:declared_cancellable"`
+	DeclaredTimeout      *uint     `gorm:"column:declared_timeout_seconds"`
+	RegisteredAt         time.Time `gorm:"column:registered_at"`
 }
 
 func (InstanceJob) TableName() string { return "instance_jobs" }

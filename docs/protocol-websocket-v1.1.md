@@ -127,9 +127,16 @@ AUTH
 | `job_name` | 默认=job_code |
 | `handler` / `handler_version` | version 必填，semver 风格 |
 | `default_cron` | 可选，**6 段**（含秒） |
-| `timeout_seconds` / `max_concurrency` | 可选 |
+| `default_timezone` | 可选，IANA 名（如 `Asia/Shanghai`），与 `default_cron` 成对。不传则用中心 `scheduler.default_timezone`（缺省 `Asia/Shanghai`）。非法名字记 `INVALID_DEFAULT_TIMEZONE`，该任务按未声明时区处理，不拒绝整次注册 |
+| `timeout_seconds` | 可选，1～604800。不传或 0 表示不超时。负数或超上限记 `INVALID_TIMEOUT`，该实例不参与投票。在线实例一致后写入任务和全部排班；不一致记 `TIMEOUT_INSTANCE_CONFLICT` |
+| `max_concurrency` | 可选，这台进程上该任务的并发上限，不是排班并发策略 |
 | `params_schema` | JSON Schema object，可选 |
 | `description` | 可选 |
+| `traits.data_scope` | 可选，`full` / `incremental` / `mixed`。增量或混合达成一致后，全部排班禁止并发、最大并发 1，并打开游标 |
+| `traits.compensation` | 可选，`none` / `builtin`。`builtin` 时错过策略为补跑一次、最多重试 3 次；`none` 时跳过、不重试。不使用 `CATCH_UP` |
+| `traits.cancellable` | 可选，`true` / `false`。达成一致后写入 `supports_cancel`。已派发的执行只有声明可取消才下发 `task.cancel` |
+
+非法特征值记 `INVALID_JOB_TRAITS`，该键按未声明。每个键单独投票，不一致只冻结该键，警告 `JOB_TRAITS_INSTANCE_CONFLICT`。管理端不能改超时、错过策略、追赶上限、最大重试和重试退避。
 
 ### `service.register_ack` data
 
@@ -139,15 +146,15 @@ AUTH
 | `instance_id` / `instance_key` / `session_id` / `session_epoch` / `instance_status` | |
 | `accepted_jobs[]` | `{ job_code, job_id }`；若该 Job 带了合法 `default_cron`，另含 `declared_cron`、`effective_cron`、`overwritten`。本次禁用了 default 排班时另含 `disabled=true`；覆盖并重新启用时含 `overwritten=true` 且 `disabled=false` |
 | `rejected_jobs[]` | `{ job_code, code, message }` |
-| `warnings[]` | 如 `DEFAULT_CRON_CONFLICT`、`DEFAULT_CRON_INSTANCE_CONFLICT`、`INVALID_DEFAULT_CRON`、`DEFAULT_SCHEDULE_DISABLED` |
+| `warnings[]` | 如 `DEFAULT_CRON_CONFLICT`、`DEFAULT_CRON_INSTANCE_CONFLICT`、`INVALID_DEFAULT_CRON`、`DEFAULT_SCHEDULE_DISABLED`、`INVALID_JOB_TRAITS`、`JOB_TRAITS_INSTANCE_CONFLICT`、`INVALID_TIMEOUT`、`TIMEOUT_INSTANCE_CONFLICT` |
 | `error` | 整体失败时 |
 
 策略 C（详见 job-docs `scheduling.md`）：
 
 - 声明记在 `instance_jobs.declared_cron`，汇总到 Job 的 `executor_declared_cron` / `executor_cron_conflict`；调度器只读 `schedules`
 - Job **尚无 default schedule** 且 `default_cron` 合法 → 初始化：`code=default`，`config_source=DEFAULT`，`enabled=true`，并预生成 triggers；`overwritten=false`
-- `executor_cron_priority` 默认关闭（仅 Admin 可改，注册不写）。关闭时永不覆盖；声明与生效值不同则 `DEFAULT_CRON_CONFLICT`（含 `config_source=ADMIN`）
-- 开关打开且全部 ONLINE 实例非空声明一致、并与生效值不同 → 只覆盖 default 排班的 cron，重生 triggers，写审计 `schedule.overwrite_default_cron`，`overwritten=true`。若该排班此前被停用，一并重新启用，ack 带 `disabled=false`
+- `executor_cron_priority` 默认打开（仅 Admin 可改，注册不写）。关闭时永不覆盖；声明与生效值不同则 `DEFAULT_CRON_CONFLICT`（含 `config_source=ADMIN`）
+- 开关打开且全部 ONLINE 实例非空声明一致、并与生效值不同 → 覆盖 default 排班的 cron，并在在线实例时区一致时一并覆盖 `timezone`，重生 triggers，写审计 `schedule.overwrite_default_cron`，`overwritten=true`。若该排班此前被停用，一并重新启用，ack 带 `disabled=false`。时区未上传的实例按中心兜底时区参与比较；时区不一致则不改 `timezone`，警告 `DEFAULT_TIMEZONE_INSTANCE_CONFLICT`
 - 在线声明不一致 → 不覆盖，`DEFAULT_CRON_INSTANCE_CONFLICT`
 - 开关打开，且至少还有 ONLINE 实例、它们全都没有合法 `default_cron` → 禁用（不是删除）`code=default` 的排班（不限 `config_source`），作废未来 triggers，写审计 `schedule.disable_default_cron`；ack 带 `disabled=true` 与 `DEFAULT_SCHEDULE_DISABLED`。只要还有在线实例声明了合法 cron，或开关关闭，就保持现状。全部实例掉线不改排班配置，但到期触点不再开火，有实例重新 ONLINE 后再继续调度
 - Admin 修改生效 cron 后自动关闭该开关

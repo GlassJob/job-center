@@ -29,6 +29,7 @@ type SchedulerConfig struct {
 	ClaimBatch       int    `mapstructure:"claim_batch"`
 	QueueBatch       int    `mapstructure:"queue_batch"`
 	ClaimTTL         string `mapstructure:"claim_ttl"`
+	DefaultTimezone  string `mapstructure:"default_timezone"`
 }
 
 func (c SchedulerConfig) GenerateIntervalDuration() time.Duration {
@@ -178,6 +179,7 @@ func Load(path string) (*Config, error) {
 	v.SetDefault("scheduler.claim_batch", 50)
 	v.SetDefault("scheduler.queue_batch", 50)
 	v.SetDefault("scheduler.claim_ttl", "30s")
+	v.SetDefault("scheduler.default_timezone", "Asia/Shanghai")
 
 	v.SetEnvPrefix("JC")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
@@ -219,6 +221,13 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.Scheduler.QueueBatch <= 0 {
 		cfg.Scheduler.QueueBatch = 50
+	}
+	cfg.Scheduler.DefaultTimezone = strings.TrimSpace(cfg.Scheduler.DefaultTimezone)
+	if cfg.Scheduler.DefaultTimezone == "" {
+		cfg.Scheduler.DefaultTimezone = "Asia/Shanghai"
+	}
+	if _, err := time.LoadLocation(cfg.Scheduler.DefaultTimezone); err != nil {
+		return nil, fmt.Errorf("scheduler.default_timezone %q: %w", cfg.Scheduler.DefaultTimezone, err)
 	}
 	return &cfg, nil
 }

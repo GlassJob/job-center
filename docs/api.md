@@ -148,6 +148,8 @@ Create body：
 }
 ```
 
+`idempotency_key` 只给接口调用方。同一个任务下，相同的值再次调用会返回已有执行，不新建。管理端触发不收集这个字段。
+
 响应：`execution_id` / `status`（`DISPATCHING` / `QUEUED` / `FAILED`）/ `attempt_id` / `instance_id`。  
 有 ONLINE 且已 register 该 job、有容量的实例时同步下发 `task.execute`；有 ONLINE 但暂无空位 → `QUEUED`（QueuedScanner 补派）；**无 ONLINE** → 手动触发直接 `FAILED`（`NO_ONLINE_INSTANCE`）；到期 cron 不创建 execution，触点保持 `PENDING`，实例重新 ONLINE 后再继续（逾期走 misfire 策略）。
 

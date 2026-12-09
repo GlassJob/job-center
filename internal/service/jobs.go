@@ -34,7 +34,6 @@ type PatchJobInput struct {
 	Name                  *string `json:"name"`
 	Description           *string `json:"description"`
 	Enabled               *bool   `json:"enabled"`
-	IdempotencyVerified   *bool   `json:"idempotency_verified"`
 	DefaultTimeoutSeconds *uint   `json:"default_timeout_seconds"`
 	ExecutorCronPriority  *bool   `json:"executor_cron_priority"`
 }
@@ -130,6 +129,8 @@ func (s *Jobs) listJobs(ctx context.Context, serviceID, keyword, status string, 
 		byJob[sch.JobID] = append(byJob[sch.JobID], model.ScheduleSummary{
 			ID: sch.ID, Code: sch.Code, Name: sch.Name, Enabled: sch.Enabled,
 			CronExpression: sch.CronExpression, Timezone: sch.Timezone,
+			TimeoutSeconds: sch.TimeoutSeconds, MaxRetries: sch.MaxRetries,
+			MisfirePolicy: sch.MisfirePolicy, ConcurrencyPolicy: sch.ConcurrencyPolicy,
 			NextFireAt: sch.NextFireAt, LastFireAt: sch.LastFireAt,
 		})
 	}
@@ -184,6 +185,8 @@ func (s *Jobs) Get(ctx context.Context, serviceID, id string) (*model.JobView, e
 		v.Schedules = append(v.Schedules, model.ScheduleSummary{
 			ID: sch.ID, Code: sch.Code, Name: sch.Name, Enabled: sch.Enabled,
 			CronExpression: sch.CronExpression, Timezone: sch.Timezone,
+			TimeoutSeconds: sch.TimeoutSeconds, MaxRetries: sch.MaxRetries,
+			MisfirePolicy: sch.MisfirePolicy, ConcurrencyPolicy: sch.ConcurrencyPolicy,
 			NextFireAt: sch.NextFireAt, LastFireAt: sch.LastFireAt,
 		})
 	}
@@ -222,13 +225,10 @@ func (s *Jobs) Create(ctx context.Context, serviceID string, in CreateJobInput) 
 	if len(desc) > 1000 {
 		return nil, Invalidf("描述")
 	}
-	timeout := uint(300)
 	if in.DefaultTimeoutSeconds != nil {
-		timeout = *in.DefaultTimeoutSeconds
-		if timeout < 1 || timeout > 604800 {
-			return nil, Invalidf("默认超时秒数")
-		}
+		return nil, Invalidf("超时由任务声明，不能修改")
 	}
+	timeout := uint(0)
 	enabled := true
 	if in.Enabled != nil {
 		enabled = *in.Enabled
@@ -252,6 +252,7 @@ func (s *Jobs) Create(ctx context.Context, serviceID string, in CreateJobInput) 
 		DefaultTimeoutSeconds: timeout,
 		Capabilities:          map[string]any{},
 		Status:                model.JobStatusActive,
+		ExecutorCronPriority:  true,
 	}
 	if err := s.store.CreateJob(ctx, j); err != nil {
 		if errors.Is(err, mysql.ErrConflict) {
@@ -290,17 +291,8 @@ func (s *Jobs) Patch(ctx context.Context, serviceID, id string, in PatchJobInput
 		p.Enabled = in.Enabled
 		changed = true
 	}
-	if in.IdempotencyVerified != nil {
-		p.IdempotencyVerified = in.IdempotencyVerified
-		changed = true
-	}
 	if in.DefaultTimeoutSeconds != nil {
-		t := *in.DefaultTimeoutSeconds
-		if t < 1 || t > 604800 {
-			return nil, Invalidf("默认超时秒数")
-		}
-		p.DefaultTimeoutSeconds = &t
-		changed = true
+		return nil, Invalidf("超时由任务声明，不能修改")
 	}
 	if in.ExecutorCronPriority != nil {
 		p.ExecutorCronPriority = in.ExecutorCronPriority

@@ -1,0 +1,19 @@
+---
+description: 接口或协议变更涉及执行器时，同步更新执行器收发逻辑
+alwaysApply: true
+---
+
+# 执行器协议同步
+
+改了执行器会收或会发的接口、WebSocket 消息（auth、`service.register`、心跳、任务下发、进度、结果、注销）时，同一改动里改完中心和执行器两侧。
+
+- 中心：`job-center/pkg/protocol/executor.go`，以及 `internal/service/executor.go`、`internal/gateway` 里组包、解析、校验。
+- Go 执行器：`job-executor-go/protocol/types.go`，以及 `jobcenter/conn.go`、`job.go`、`client.go` 里的注册、鉴权、心跳和任务处理。`Job` 上新增或删除对外字段时，同步 `examples/go-executor`。
+- PHP 执行器：`job-executor-php/src/Job.php`、`src/Client.php` 的注册组包，以及 `src/Protocol/` 里的消息类型与解析。`Job` 上新增或删除对外字段时，同步 `examples/php-executor`。
+- 字段名、是否必填、省略时的默认行为在中心、Go、PHP 三处一致。中心新增可选字段时，两边执行器都要能带上；中心改为必填或改语义时，两边都不能再按旧字段发送或忽略。
+- 协议说明写在 `job-center/docs/protocol-websocket-v1.1.md`。Bruno 请求仍按 `bruno-api-sync` 更新，含 `docs/bruno/executor/`。
+
+```text
+❌ 只改中心 JobDecl，或只改了 Go 执行器、PHP 注册仍不传新字段
+✅ 中心协议、Go 与 PHP 执行器的组包和解析、协议文档一起改
+```

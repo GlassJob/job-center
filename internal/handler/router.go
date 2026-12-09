@@ -16,12 +16,13 @@ import (
 )
 
 type Deps struct {
-	Store     *mysql.Store
-	Pepper    string
-	Skew      time.Duration
-	NodeID    string
-	WebSocket config.WebSocketConfig
-	Log       *slog.Logger
+	Store           *mysql.Store
+	Pepper          string
+	Skew            time.Duration
+	NodeID          string
+	WebSocket       config.WebSocketConfig
+	Log             *slog.Logger
+	DefaultTimezone string
 }
 
 // App HTTP 路由与可复用的运行时依赖（供 scheduler 共用同一 Executions/Hub）。
@@ -52,10 +53,12 @@ func NewRouter(d Deps) *App {
 	jobs := service.NewJobs(d.Store)
 	states := service.NewJobStates(d.Store)
 	schedules := service.NewSchedules(d.Store)
+	schedules.SetDefaultTimezone(d.DefaultTimezone)
 	instances := service.NewInstances(d.Store)
 	audits := service.NewAudits(d.Store)
 	overview := service.NewOverview(d.Store)
 	exec := service.NewExecutor(d.Store, d.Pepper, d.NodeID, d.Skew)
+	exec.SetDefaultTimezone(d.DefaultTimezone)
 	exec.SetSchedules(schedules)
 	hub := gateway.NewHub()
 	executions := service.NewExecutions(d.Store, hub, d.WebSocket.LeaseTTLDuration())

@@ -723,6 +723,14 @@ func (s *Executions) Cancel(ctx context.Context, serviceID, jobID, executionID, 
 		return out, nil
 	}
 
+	job, jerr := s.store.GetJobByID(ctx, e.JobID)
+	if jerr != nil {
+		return nil, jerr
+	}
+	if !job.SupportsCancel {
+		return nil, Invalidf("任务未声明可取消")
+	}
+
 	_ = s.store.UpdateExecutionFields(ctx, e.ID, map[string]any{
 		"cancel_requested_at": now,
 		"cancel_requested_by": by,
@@ -836,7 +844,13 @@ func (s *Executions) dispatch(ctx context.Context, exec *model.Execution, job *m
 	}
 	now := time.Now().UTC()
 	leaseExp := now.Add(s.leaseTTL)
-	deadline := now.Add(time.Duration(exec.TimeoutSeconds) * time.Second)
+	var deadlineAt *time.Time
+	deadlineStr := ""
+	if exec.TimeoutSeconds > 0 {
+		d := now.Add(time.Duration(exec.TimeoutSeconds) * time.Second)
+		deadlineAt = &d
+		deadlineStr = protocol.FormatTime(d)
+	}
 	attemptNo := exec.AttemptCount + 1
 	if attemptNo == 0 {
 		attemptNo = 1
@@ -859,7 +873,7 @@ func (s *Executions) dispatch(ctx context.Context, exec *model.Execution, job *m
 		Status:         model.AttemptDispatching,
 		DispatchCount:  1,
 		DispatchedAt:   &now,
-		DeadlineAt:     &deadline,
+		DeadlineAt:     deadlineAt,
 		CancelState:    model.CancelNone,
 	}
 	if err := s.store.CreateAttempt(ctx, a); err != nil {
@@ -885,7 +899,7 @@ func (s *Executions) dispatch(ctx context.Context, exec *model.Execution, job *m
 		State:          stateRaw,
 		StateVersion:   stateVer,
 		TimeoutSeconds: int(exec.TimeoutSeconds),
-		DeadlineAt:     protocol.FormatTime(deadline),
+		DeadlineAt:     deadlineStr,
 		TriggerType:    exec.TriggerType,
 		HandlerVersion: job.HandlerVersion,
 	}

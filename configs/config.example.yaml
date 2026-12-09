@@ -30,6 +30,7 @@ websocket:
 
 scheduler:
   enabled: true
+  default_timezone: Asia/Shanghai # 执行器未上传时区、管理端新建调度未填时区时使用
   generate_interval: 24h
   claim_lead: 1s       # 提前醒（早到上班）；有 PENDING 时睡到 fire_at-lead
   # 无 PENDING 时 Claim 只等 WakeClaim（Generate/排班变更），不再定时扫库

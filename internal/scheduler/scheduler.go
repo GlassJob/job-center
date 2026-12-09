@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -299,9 +300,12 @@ func (s *Scheduler) generateOne(ctx context.Context, sch *model.Schedule, now, t
 	if err != nil {
 		return err
 	}
+	if strings.TrimSpace(sch.Timezone) == "" {
+		return fmt.Errorf("schedule %s has no timezone", sch.ID)
+	}
 	loc, err := time.LoadLocation(sch.Timezone)
-	if err != nil || loc == nil {
-		loc = time.UTC
+	if err != nil {
+		return fmt.Errorf("schedule %s timezone %q: %w", sch.ID, sch.Timezone, err)
 	}
 
 	start := now

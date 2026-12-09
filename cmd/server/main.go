@@ -179,12 +179,13 @@ func runServer() error {
 	}
 
 	app := handler.NewRouter(handler.Deps{
-		Store:     store,
-		Pepper:    cfg.Security.CredentialPepper,
-		Skew:      cfg.Security.TimestampSkew(),
-		NodeID:    cfg.NodeID,
-		WebSocket: cfg.WebSocket,
-		Log:       log,
+		Store:           store,
+		Pepper:          cfg.Security.CredentialPepper,
+		Skew:            cfg.Security.TimestampSkew(),
+		NodeID:          cfg.NodeID,
+		WebSocket:       cfg.WebSocket,
+		Log:             log,
+		DefaultTimezone: cfg.Scheduler.DefaultTimezone,
 	})
 	sch := scheduler.New(store, app.Executions, cfg.Scheduler, cfg.NodeID, log)
 	app.Schedules.SetHorizonGenerator(sch)

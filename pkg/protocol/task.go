@@ -31,8 +31,8 @@ type TaskExecute struct {
 	Params         json.RawMessage `json:"params"`
 	State          json.RawMessage `json:"state"`
 	StateVersion   uint64          `json:"state_version"`
-	TimeoutSeconds int             `json:"timeout_seconds"`
-	DeadlineAt     string          `json:"deadline_at"`
+	TimeoutSeconds int             `json:"timeout_seconds,omitempty"`
+	DeadlineAt     string          `json:"deadline_at,omitempty"`
 	TriggerType    string          `json:"trigger_type,omitempty"`
 	HandlerVersion string          `json:"handler_version,omitempty"`
 }

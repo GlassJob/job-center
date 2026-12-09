@@ -62,6 +62,7 @@ body:ws {
           "handler_version": "1.0.0",
           "default_cron": "0 */5 * * * *",
           "timeout_seconds": 30,
+          "traits": { "data_scope": "incremental", "compensation": "builtin", "cancellable": true },
           "params_schema": {
             "type": "object",
             "properties": { "name": { "type": "string" } }

@@ -17,9 +17,6 @@ func (s *Store) CreateSchedule(ctx context.Context, sch *model.Schedule) error {
 	if sch.Timezone == "" {
 		sch.Timezone = "UTC"
 	}
-	if sch.TimeoutSeconds == 0 {
-		sch.TimeoutSeconds = 300
-	}
 	if sch.ConcurrencyPolicy == "" {
 		sch.ConcurrencyPolicy = model.ConcurrencyForbid
 	}
@@ -259,14 +256,38 @@ func (s *Store) DeleteSchedule(ctx context.Context, jobID, id string) error {
 	return nil
 }
 
-func (s *Store) OverwriteScheduleCron(ctx context.Context, jobID, id, cron, updatedBy string) (*model.Schedule, error) {
+func (s *Store) OverwriteScheduleCron(ctx context.Context, jobID, id, cron, timezone, updatedBy string) (*model.Schedule, error) {
+	updates := map[string]any{
+		"cron_expression": cron,
+		"enabled":         true,
+		"updated_by":      updatedBy,
+		"version":         gorm.Expr("version + 1"),
+	}
+	if timezone != "" {
+		updates["timezone"] = timezone
+	}
+	res := s.db.WithContext(ctx).Model(&model.Schedule{}).
+		Where("id = ? AND job_id = ?", id, jobID).
+		Updates(updates)
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		if _, err := s.GetSchedule(ctx, jobID, id); err != nil {
+			return nil, err
+		}
+		return nil, ErrNotFound
+	}
+	return s.GetSchedule(ctx, jobID, id)
+}
+
+func (s *Store) UpdateScheduleTimezone(ctx context.Context, jobID, id, timezone, updatedBy string) (*model.Schedule, error) {
 	res := s.db.WithContext(ctx).Model(&model.Schedule{}).
 		Where("id = ? AND job_id = ?", id, jobID).
 		Updates(map[string]any{
-			"cron_expression": cron,
-			"enabled":         true,
-			"updated_by":      updatedBy,
-			"version":         gorm.Expr("version + 1"),
+			"timezone":   timezone,
+			"updated_by": updatedBy,
+			"version":    gorm.Expr("version + 1"),
 		})
 	if res.Error != nil {
 		return nil, res.Error

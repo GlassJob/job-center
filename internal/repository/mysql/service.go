@@ -70,18 +70,7 @@ func (s *Store) fillServiceInstanceSummary(ctx context.Context, d *model.Service
 		return err
 	}
 	for _, r := range rows {
-		switch r.Status {
-		case model.InstanceStatusRegistering:
-			d.InstanceCounts.Registering = r.Cnt
-		case model.InstanceStatusOnline:
-			d.InstanceCounts.Online = r.Cnt
-		case model.InstanceStatusSuspect:
-			d.InstanceCounts.Suspect = r.Cnt
-		case model.InstanceStatusOffline:
-			d.InstanceCounts.Offline = r.Cnt
-		case model.InstanceStatusDraining:
-			d.InstanceCounts.Draining = r.Cnt
-		}
+		applyInstanceStatusCount(&d.InstanceCounts, r.Status, r.Cnt)
 	}
 	if err := s.db.WithContext(ctx).Raw(`
 		SELECT i.id, i.instance_key, i.status, i.last_heartbeat_at,
@@ -136,7 +125,58 @@ func (s *Store) ListServices(ctx context.Context, keyword string, page, limit in
 	if list == nil {
 		list = []model.ServiceDetail{}
 	}
+	if err := s.fillServiceInstanceCounts(ctx, list); err != nil {
+		return nil, 0, err
+	}
 	return list, total, nil
+}
+
+func applyInstanceStatusCount(c *model.OverviewInstanceCounts, status string, n int64) {
+	switch status {
+	case model.InstanceStatusRegistering:
+		c.Registering = n
+	case model.InstanceStatusOnline:
+		c.Online = n
+	case model.InstanceStatusSuspect:
+		c.Suspect = n
+	case model.InstanceStatusOffline:
+		c.Offline = n
+	case model.InstanceStatusDraining:
+		c.Draining = n
+	}
+}
+
+func (s *Store) fillServiceInstanceCounts(ctx context.Context, list []model.ServiceDetail) error {
+	if len(list) == 0 {
+		return nil
+	}
+	ids := make([]string, len(list))
+	index := make(map[string]int, len(list))
+	for i := range list {
+		ids[i] = list[i].ID
+		index[list[i].ID] = i
+	}
+	type row struct {
+		ServiceID string `gorm:"column:service_id"`
+		Status    string `gorm:"column:status"`
+		Cnt       int64  `gorm:"column:cnt"`
+	}
+	var rows []row
+	if err := s.db.WithContext(ctx).Model(&model.Instance{}).
+		Select("service_id, status, COUNT(*) AS cnt").
+		Where("service_id IN ?", ids).
+		Group("service_id, status").
+		Scan(&rows).Error; err != nil {
+		return err
+	}
+	for _, r := range rows {
+		i, ok := index[r.ServiceID]
+		if !ok {
+			continue
+		}
+		applyInstanceStatusCount(&list[i].InstanceCounts, r.Status, r.Cnt)
+	}
+	return nil
 }
 
 type ServicePatch struct {

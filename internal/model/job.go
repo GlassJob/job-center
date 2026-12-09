@@ -19,6 +19,8 @@ type Job struct {
 	Code                  string         `gorm:"column:code"`
 	Name                  string         `gorm:"column:name"`
 	Description           string         `gorm:"column:description"`
+	DataScope             *string        `gorm:"column:data_scope"`
+	Compensation          *string        `gorm:"column:compensation"`
 	Enabled               bool           `gorm:"column:enabled"`
 	Language              string         `gorm:"column:language"`
 	Handler               string         `gorm:"column:handler"`
@@ -37,7 +39,7 @@ type Job struct {
 	Status                string         `gorm:"column:status"`
 	FirstRegisteredAt     *time.Time     `gorm:"column:first_registered_at"`
 	LastRegisteredAt      *time.Time     `gorm:"column:last_registered_at"`
-	ExecutorCronPriority  bool           `gorm:"column:executor_cron_priority"`
+	ExecutorCronPriority  bool           `gorm:"column:executor_cron_priority;default:1"`
 	ExecutorDeclaredCron  *string        `gorm:"column:executor_declared_cron"`
 	ExecutorCronConflict  bool           `gorm:"column:executor_cron_conflict"`
 	CreatedAt             time.Time      `gorm:"column:created_at"`
@@ -54,6 +56,8 @@ type JobView struct {
 	Code                  string            `json:"code"`
 	Name                  string            `json:"name"`
 	Description           string            `json:"description,omitempty"`
+	DataScope             string            `json:"data_scope,omitempty"`
+	Compensation          string            `json:"compensation,omitempty"`
 	Enabled               bool              `json:"enabled"`
 	Language              string            `json:"language,omitempty"`
 	Handler               string            `json:"handler,omitempty"`
@@ -86,14 +90,18 @@ type JobView struct {
 
 // ScheduleSummary 任务列表嵌套的调度摘要。
 type ScheduleSummary struct {
-	ID             string     `json:"id"`
-	Code           string     `json:"code"`
-	Name           string     `json:"name"`
-	Enabled        bool       `json:"enabled"`
-	CronExpression string     `json:"cron_expression,omitempty"`
-	Timezone       string     `json:"timezone,omitempty"`
-	NextFireAt     *time.Time `json:"next_fire_at,omitempty"`
-	LastFireAt     *time.Time `json:"last_fire_at,omitempty"`
+	ID                string     `json:"id"`
+	Code              string     `json:"code"`
+	Name              string     `json:"name"`
+	Enabled           bool       `json:"enabled"`
+	CronExpression    string     `json:"cron_expression,omitempty"`
+	Timezone          string     `json:"timezone,omitempty"`
+	TimeoutSeconds    uint       `json:"timeout_seconds"`
+	MaxRetries        uint       `json:"max_retries"`
+	MisfirePolicy     string     `json:"misfire_policy,omitempty"`
+	ConcurrencyPolicy string     `json:"concurrency_policy,omitempty"`
+	NextFireAt        *time.Time `json:"next_fire_at,omitempty"`
+	LastFireAt        *time.Time `json:"last_fire_at,omitempty"`
 }
 
 func (j *Job) View() JobView {
@@ -107,6 +115,8 @@ func (j *Job) View() JobView {
 		Code:                  j.Code,
 		Name:                  j.Name,
 		Description:           j.Description,
+		DataScope:             deref(j.DataScope),
+		Compensation:          deref(j.Compensation),
 		Enabled:               j.Enabled,
 		Language:              j.Language,
 		Handler:               j.Handler,
@@ -131,4 +141,11 @@ func (j *Job) View() JobView {
 		CreatedAt:             j.CreatedAt,
 		UpdatedAt:             j.UpdatedAt,
 	}
+}
+
+func deref(v *string) string {
+	if v == nil {
+		return ""
+	}
+	return *v
 }

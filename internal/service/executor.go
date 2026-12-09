@@ -14,6 +14,7 @@ import (
 	"github.com/GlassJob/job-center/internal/pkg/cronpolicy"
 	"github.com/GlassJob/job-center/internal/pkg/idgen"
 	"github.com/GlassJob/job-center/internal/pkg/jobmeta"
+	"github.com/GlassJob/job-center/internal/pkg/jobtraits"
 	"github.com/GlassJob/job-center/internal/pkg/netutil"
 	"github.com/GlassJob/job-center/internal/repository/mysql"
 	"github.com/GlassJob/job-center/pkg/protocol"
@@ -27,12 +28,13 @@ var (
 const systemAuditClientID = "00000000-0000-0000-0000-000000000000"
 
 type Executor struct {
-	store     *mysql.Store
-	schedules *Schedules
-	pepper    string
-	nodeID    string
-	skew      time.Duration
-	nonces    *auth.NonceCache
+	store           *mysql.Store
+	schedules       *Schedules
+	pepper          string
+	nodeID          string
+	skew            time.Duration
+	nonces          *auth.NonceCache
+	defaultTimezone string
 }
 
 func NewExecutor(store *mysql.Store, pepper, nodeID string, skew time.Duration) *Executor {
@@ -40,16 +42,23 @@ func NewExecutor(store *mysql.Store, pepper, nodeID string, skew time.Duration) 
 		skew = 5 * time.Minute
 	}
 	return &Executor{
-		store:  store,
-		pepper: pepper,
-		nodeID: nodeID,
-		skew:   skew,
-		nonces: auth.NewNonceCache(10 * time.Minute),
+		store:           store,
+		pepper:          pepper,
+		nodeID:          nodeID,
+		skew:            skew,
+		nonces:          auth.NewNonceCache(10 * time.Minute),
+		defaultTimezone: "Asia/Shanghai",
 	}
 }
 
 func (s *Executor) SetSchedules(schedules *Schedules) {
 	s.schedules = schedules
+}
+
+func (s *Executor) SetDefaultTimezone(tz string) {
+	if tz = strings.TrimSpace(tz); tz != "" {
+		s.defaultTimezone = tz
+	}
 }
 
 // Session 连接内会话（auth 成功后持有）。
@@ -211,14 +220,15 @@ func (s *Executor) RegisterWithSession(ctx context.Context, sess *Session, req p
 
 	ack := &protocol.RegisterResponse{OK: true, InstanceStatus: model.InstanceStatusOnline}
 	type prepared struct {
-		decl    protocol.JobDecl
-		ver     jobmeta.Version
-		schema  map[string]any
-		hash    string
-		maxConc *uint
-		timeout uint
-		handler string
-		cron    *string
+		decl     protocol.JobDecl
+		ver      jobmeta.Version
+		schema   map[string]any
+		hash     string
+		maxConc  *uint
+		handler  string
+		cron     *string
+		timezone *string
+		traits   jobtraits.Parsed
 	}
 	seen := map[string]bool{}
 	var jobs []prepared
@@ -274,9 +284,13 @@ func (s *Executor) RegisterWithSession(ctx context.Context, sess *Session, req p
 			v := uint(j.MaxConcurrency)
 			maxPtr = &v
 		}
-		timeout := uint(0)
-		if j.TimeoutSeconds > 0 {
-			timeout = uint(j.TimeoutSeconds)
+		parsed := jobtraits.Parse(j.Traits, j.TimeoutSeconds)
+		for _, w := range parsed.Warnings {
+			codeName := jobtraits.CodeInvalidTraits
+			if strings.Contains(w, "timeout") {
+				codeName = jobtraits.CodeInvalidTimeout
+			}
+			ack.Warnings = append(ack.Warnings, protocol.JobIssue{JobCode: code, Code: codeName, Message: w})
 		}
 		handler := strings.TrimSpace(j.Handler)
 		if handler == "" {
@@ -293,8 +307,19 @@ func (s *Executor) RegisterWithSession(ctx context.Context, sess *Session, req p
 				cron = &c
 			}
 		}
+		var declaredTZ *string
+		if j.DefaultTimezone != nil {
+			z := strings.TrimSpace(*j.DefaultTimezone)
+			if z != "" {
+				if err := jobmeta.ValidTimezone(z); err != nil {
+					ack.Warnings = append(ack.Warnings, protocol.JobIssue{JobCode: code, Code: "INVALID_DEFAULT_TIMEZONE", Message: err.Error()})
+				} else {
+					declaredTZ = &z
+				}
+			}
+		}
 		jobs = append(jobs, prepared{
-			decl: j, ver: ver, schema: schemaObj, hash: hash, maxConc: maxPtr, timeout: timeout, handler: handler, cron: cron,
+			decl: j, ver: ver, schema: schemaObj, hash: hash, maxConc: maxPtr, handler: handler, cron: cron, timezone: declaredTZ, traits: parsed,
 		})
 	}
 	sort.Slice(jobs, func(i, k int) bool { return jobs[i].decl.Code < jobs[k].decl.Code })
@@ -398,15 +423,14 @@ func (s *Executor) RegisterWithSession(ctx context.Context, sess *Session, req p
 			return nil, gerr
 		}
 		meta := mysql.RegisterJobMeta{
-			Name:                  j.decl.Name,
-			Description:           strings.TrimSpace(j.decl.Description),
-			Language:              strings.TrimSpace(req.Runtime.Language),
-			Handler:               j.handler,
-			HandlerVersion:        j.ver.Raw,
-			HandlerMajor:          uint(j.ver.Major),
-			ParamsSchema:          j.schema,
-			SchemaHash:            j.hash,
-			DefaultTimeoutSeconds: j.timeout,
+			Name:           j.decl.Name,
+			Description:    strings.TrimSpace(j.decl.Description),
+			Language:       strings.TrimSpace(req.Runtime.Language),
+			Handler:        j.handler,
+			HandlerVersion: j.ver.Raw,
+			HandlerMajor:   uint(j.ver.Major),
+			ParamsSchema:   j.schema,
+			SchemaHash:     j.hash,
 		}
 		job, err := s.store.ApplyJobRegistration(ctx, sess.ServiceID, j.decl.Code, meta, upgrade)
 		if err != nil {
@@ -414,15 +438,20 @@ func (s *Executor) RegisterWithSession(ctx context.Context, sess *Session, req p
 		}
 		accepted = append(accepted, protocol.AcceptedJob{JobCode: j.decl.Code, JobID: job.ID})
 		ijobs = append(ijobs, model.InstanceJob{
-			ID:             idgen.New(),
-			InstanceID:     inst.ID,
-			JobID:          job.ID,
-			HandlerVersion: j.ver.Raw,
-			HandlerMajor:   uint(j.ver.Major),
-			SchemaHash:     j.hash,
-			MaxConcurrency: j.maxConc,
-			DeclaredCron:   j.cron,
-			RegisteredAt:   time.Now().UTC(),
+			ID:                   idgen.New(),
+			InstanceID:           inst.ID,
+			JobID:                job.ID,
+			HandlerVersion:       j.ver.Raw,
+			HandlerMajor:         uint(j.ver.Major),
+			SchemaHash:           j.hash,
+			MaxConcurrency:       j.maxConc,
+			DeclaredCron:         j.cron,
+			DeclaredTimezone:     j.timezone,
+			DeclaredDataScope:    j.traits.DataScope,
+			DeclaredCompensation: j.traits.Compensation,
+			DeclaredCancellable:  j.traits.Cancellable,
+			DeclaredTimeout:      timeoutVote(j.traits),
+			RegisteredAt:         time.Now().UTC(),
 		})
 		_ = wasNew
 	}
@@ -438,7 +467,12 @@ func (s *Executor) RegisterWithSession(ctx context.Context, sess *Session, req p
 			declared = *j.cron
 			accepted[i].DeclaredCron = &declared
 		}
-		res, err := s.applyDefaultCron(ctx, j.decl.Code, accepted[i].JobID, declared, j.timeout)
+		traitWarns, terr := s.applyJobTraits(ctx, j.decl.Code, accepted[i].JobID)
+		if terr != nil {
+			return nil, terr
+		}
+		ack.Warnings = append(ack.Warnings, traitWarns...)
+		res, err := s.applyDefaultCron(ctx, j.decl.Code, accepted[i].JobID, declared, j.timezone)
 		if err != nil {
 			return nil, err
 		}
@@ -502,7 +536,7 @@ type defaultCronResult struct {
 	Warn        *protocol.JobIssue
 }
 
-func (s *Executor) applyDefaultCron(ctx context.Context, jobCode, jobID, declared string, timeout uint) (defaultCronResult, error) {
+func (s *Executor) applyDefaultCron(ctx context.Context, jobCode, jobID, declared string, declaredTZ *string) (defaultCronResult, error) {
 	job, err := s.store.GetJobByID(ctx, jobID)
 	if err != nil {
 		return defaultCronResult{}, err
@@ -541,49 +575,106 @@ func (s *Executor) applyDefaultCron(ctx context.Context, jobCode, jobID, declare
 			},
 		}, nil
 	}
+	tz, tzConflict, tzErr := s.agreedTimezone(ctx, jobID)
+	if tzErr != nil {
+		return defaultCronResult{}, tzErr
+	}
+	ownTZ := s.defaultTimezone
+	if declaredTZ != nil && strings.TrimSpace(*declaredTZ) != "" {
+		ownTZ = strings.TrimSpace(*declaredTZ)
+	}
+	var tzWarn *protocol.JobIssue
+	if tzConflict {
+		tz = ""
+		tzWarn = &protocol.JobIssue{
+			JobCode: jobCode,
+			Code:    "DEFAULT_TIMEZONE_INSTANCE_CONFLICT",
+			Message: "online instances declared different default_timezone; timezone not overwritten",
+		}
+	}
 	d := cronpolicy.Decide(job.ExecutorCronPriority, enabled, current, declared, online)
+	var result defaultCronResult
 	switch d.Action {
 	case cronpolicy.ActionInit:
 		if existing != nil {
-			updated, oerr := s.overwriteDefaultCron(ctx, jobID, existing, current, declared)
+			updated, oerr := s.overwriteDefaultCron(ctx, jobID, existing, current, declared, tz)
 			if oerr != nil {
 				return defaultCronResult{Effective: current}, oerr
 			}
 			_ = updated
-			return defaultCronResult{Effective: declared, Overwritten: true}, nil
-		}
-		sch, ierr := s.insertDefaultSchedule(ctx, jobID, declared, timeout)
-		if ierr != nil {
-			return defaultCronResult{}, ierr
-		}
-		s.refreshTriggers(ctx, sch)
-		return defaultCronResult{Effective: declared}, nil
-	case cronpolicy.ActionOverwrite:
-		if existing == nil {
-			sch, ierr := s.insertDefaultSchedule(ctx, jobID, declared, timeout)
+			result = defaultCronResult{Effective: declared, Overwritten: true}
+		} else {
+			sch, ierr := s.insertDefaultSchedule(ctx, jobID, declared, firstNonEmpty(tz, ownTZ))
 			if ierr != nil {
 				return defaultCronResult{}, ierr
 			}
 			s.refreshTriggers(ctx, sch)
-			return defaultCronResult{Effective: declared, Overwritten: true}, nil
+			result = defaultCronResult{Effective: declared}
 		}
-		if _, oerr := s.overwriteDefaultCron(ctx, jobID, existing, current, declared); oerr != nil {
-			return defaultCronResult{Effective: current}, oerr
+	case cronpolicy.ActionOverwrite:
+		if existing == nil {
+			sch, ierr := s.insertDefaultSchedule(ctx, jobID, declared, firstNonEmpty(tz, ownTZ))
+			if ierr != nil {
+				return defaultCronResult{}, ierr
+			}
+			s.refreshTriggers(ctx, sch)
+			result = defaultCronResult{Effective: declared, Overwritten: true}
+		} else {
+			if _, oerr := s.overwriteDefaultCron(ctx, jobID, existing, current, declared, tz); oerr != nil {
+				return defaultCronResult{Effective: current}, oerr
+			}
+			result = defaultCronResult{Effective: declared, Overwritten: true}
 		}
-		return defaultCronResult{Effective: declared, Overwritten: true}, nil
 	case cronpolicy.ActionConflict:
-		return defaultCronResult{Effective: current, Warn: &protocol.JobIssue{JobCode: jobCode, Code: d.WarningCode, Message: d.Message}}, nil
+		result = defaultCronResult{Effective: current, Warn: &protocol.JobIssue{JobCode: jobCode, Code: d.WarningCode, Message: d.Message}}
 	default:
-		return defaultCronResult{Effective: current}, nil
+		result = defaultCronResult{Effective: current}
 	}
+	if result.Warn == nil {
+		result.Warn = tzWarn
+	} else if tzWarn != nil {
+		result.Warn.Message = result.Warn.Message + "; " + tzWarn.Message
+	}
+	if job.ExecutorCronPriority && tz != "" && existing != nil && !result.Overwritten && !result.Disabled && existing.Timezone != tz {
+		updated, uerr := s.store.UpdateScheduleTimezone(ctx, jobID, existing.ID, tz, "executor-register")
+		if uerr != nil {
+			return result, uerr
+		}
+		s.refreshTriggers(ctx, updated)
+	}
+	return result, nil
 }
 
-func (s *Executor) overwriteDefaultCron(ctx context.Context, jobID string, existing *model.Schedule, before, declared string) (*model.Schedule, error) {
-	updated, err := s.store.OverwriteScheduleCron(ctx, jobID, existing.ID, declared, "executor-register")
+func (s *Executor) agreedTimezone(ctx context.Context, jobID string) (string, bool, error) {
+	raw, err := s.store.ListOnlineDeclaredTimezones(ctx, jobID)
+	if err != nil {
+		return "", false, err
+	}
+	if len(raw) == 0 {
+		return "", false, nil
+	}
+	resolved := make([]string, 0, len(raw))
+	for _, zone := range raw {
+		zone = strings.TrimSpace(zone)
+		if zone == "" {
+			zone = s.defaultTimezone
+		}
+		resolved = append(resolved, zone)
+	}
+	value, conflict := cronpolicy.Consensus(resolved)
+	return value, conflict, nil
+}
+
+func (s *Executor) overwriteDefaultCron(ctx context.Context, jobID string, existing *model.Schedule, before, declared, timezone string) (*model.Schedule, error) {
+	updated, err := s.store.OverwriteScheduleCron(ctx, jobID, existing.ID, declared, timezone, "executor-register")
 	if err != nil {
 		return nil, err
 	}
 	s.refreshTriggers(ctx, updated)
+	after := map[string]any{"cron_expression": declared, "enabled": true, "job_id": jobID}
+	if timezone != "" {
+		after["timezone"] = timezone
+	}
 	_ = s.store.InsertAudit(ctx, mysql.AuditRow{
 		ClientID:     systemAuditClientID,
 		OperatorName: "executor-register",
@@ -591,8 +682,8 @@ func (s *Executor) overwriteDefaultCron(ctx context.Context, jobID string, exist
 		Permission:   "job.schedule.manage",
 		ResourceType: "schedule",
 		ResourceID:   existing.ID,
-		Before:       map[string]any{"cron_expression": before, "enabled": existing.Enabled},
-		After:        map[string]any{"cron_expression": declared, "enabled": true, "job_id": jobID},
+		Before:       map[string]any{"cron_expression": before, "enabled": existing.Enabled, "timezone": existing.Timezone},
+		After:        after,
 		Result:       "SUCCESS",
 	})
 	return updated, nil
@@ -643,10 +734,149 @@ func (s *Executor) reconcileDisabledDefault(ctx context.Context, jobID string) {
 	}
 }
 
-func (s *Executor) insertDefaultSchedule(ctx context.Context, jobID, cron string, timeout uint) (*model.Schedule, error) {
-	to := timeout
-	if to == 0 {
-		to = 300
+func timeoutVote(p jobtraits.Parsed) *uint {
+	if !p.TimeoutOK {
+		return nil
+	}
+	n := p.Timeout
+	return &n
+}
+
+func (s *Executor) applyJobTraits(ctx context.Context, jobCode, jobID string) ([]protocol.JobIssue, error) {
+	votes, err := s.store.ListOnlineTraitVotes(ctx, jobID)
+	if err != nil {
+		return nil, err
+	}
+	scopes := make([]*string, 0, len(votes))
+	comps := make([]*string, 0, len(votes))
+	cancels := make([]*bool, 0, len(votes))
+	timeouts := make([]*uint, 0, len(votes))
+	for _, v := range votes {
+		scopes = append(scopes, v.DataScope)
+		comps = append(comps, v.Compensation)
+		cancels = append(cancels, v.Cancellable)
+		timeouts = append(timeouts, v.Timeout)
+	}
+	var warns []protocol.JobIssue
+	jobUpd := map[string]any{}
+	schUpd := map[string]any{}
+	if scope, ok, conflict := agreedString(scopes); conflict {
+		warns = append(warns, protocol.JobIssue{JobCode: jobCode, Code: jobtraits.CodeTraitsConflict, Message: "online instances declared different data_scope"})
+	} else if ok {
+		jobUpd["data_scope"] = scope
+		if jobtraits.LocksConcurrency(scope) {
+			jobUpd["supports_state"] = true
+			schUpd["concurrency_policy"] = model.ConcurrencyForbid
+			schUpd["concurrency_scope"] = model.ConcurrencyScopeJob
+			schUpd["max_concurrency"] = 1
+		}
+	}
+	if comp, ok, conflict := agreedString(comps); conflict {
+		warns = append(warns, protocol.JobIssue{JobCode: jobCode, Code: jobtraits.CodeTraitsConflict, Message: "online instances declared different compensation"})
+	} else if ok {
+		jobUpd["compensation"] = comp
+		if misfire, retries, pok := jobtraits.CompensationPolicy(comp); pok {
+			schUpd["misfire_policy"] = misfire
+			schUpd["max_retries"] = retries
+		}
+	}
+	if cancel, ok, conflict := agreedBool(cancels); conflict {
+		warns = append(warns, protocol.JobIssue{JobCode: jobCode, Code: jobtraits.CodeTraitsConflict, Message: "online instances declared different cancellable"})
+	} else if ok {
+		jobUpd["supports_cancel"] = cancel
+	}
+	if timeout, ok, conflict := agreedUint(timeouts); conflict {
+		warns = append(warns, protocol.JobIssue{JobCode: jobCode, Code: jobtraits.CodeTimeoutConflict, Message: "online instances declared different timeout_seconds"})
+	} else if ok {
+		jobUpd["default_timeout_seconds"] = timeout
+		schUpd["timeout_seconds"] = timeout
+	}
+	if err := s.store.UpdateJobColumns(ctx, jobID, jobUpd); err != nil {
+		return nil, err
+	}
+	if err := s.store.UpdateSchedulesByJob(ctx, jobID, schUpd); err != nil {
+		return nil, err
+	}
+	return warns, nil
+}
+
+func agreedString(vals []*string) (string, bool, bool) {
+	seen := map[string]struct{}{}
+	for _, v := range vals {
+		if v == nil || *v == "" {
+			continue
+		}
+		seen[*v] = struct{}{}
+	}
+	switch len(seen) {
+	case 0:
+		return "", false, false
+	case 1:
+		for s := range seen {
+			return s, true, false
+		}
+	default:
+		return "", false, true
+	}
+	return "", false, false
+}
+
+func agreedBool(vals []*bool) (bool, bool, bool) {
+	seen := map[bool]struct{}{}
+	for _, v := range vals {
+		if v == nil {
+			continue
+		}
+		seen[*v] = struct{}{}
+	}
+	switch len(seen) {
+	case 0:
+		return false, false, false
+	case 1:
+		for b := range seen {
+			return b, true, false
+		}
+	default:
+		return false, false, true
+	}
+	return false, false, false
+}
+
+func agreedUint(vals []*uint) (uint, bool, bool) {
+	seen := map[uint]struct{}{}
+	for _, v := range vals {
+		if v == nil {
+			continue
+		}
+		seen[*v] = struct{}{}
+	}
+	switch len(seen) {
+	case 0:
+		return 0, false, false
+	case 1:
+		for n := range seen {
+			return n, true, false
+		}
+	default:
+		return 0, false, true
+	}
+	return 0, false, false
+}
+
+func (s *Executor) insertDefaultSchedule(ctx context.Context, jobID, cron, timezone string) (*model.Schedule, error) {
+	if timezone == "" {
+		timezone = s.defaultTimezone
+	}
+	job, err := s.store.GetJobByID(ctx, jobID)
+	if err != nil {
+		return nil, err
+	}
+	scope, comp := "", ""
+	if job.DataScope != nil {
+		scope = *job.DataScope
+	}
+	if job.Compensation != nil {
+		comp = *job.Compensation
 	}
 	sch := &model.Schedule{
 		ID:             idgen.New(),
@@ -656,10 +886,19 @@ func (s *Executor) insertDefaultSchedule(ctx context.Context, jobID, cron string
 		Enabled:        true,
 		ManualEnabled:  true,
 		CronExpression: cron,
-		Timezone:       "UTC",
-		TimeoutSeconds: to,
+		Timezone:       timezone,
+		TimeoutSeconds: job.DefaultTimeoutSeconds,
 		ConfigSource:   model.ScheduleConfigSourceDefault,
 		UpdatedBy:      "executor-register",
+	}
+	if misfire, retries, ok := jobtraits.CompensationPolicy(comp); ok {
+		sch.MisfirePolicy = misfire
+		sch.MaxRetries = retries
+	}
+	if jobtraits.LocksConcurrency(scope) {
+		sch.ConcurrencyPolicy = model.ConcurrencyForbid
+		sch.ConcurrencyScope = model.ConcurrencyScopeJob
+		sch.MaxConcurrency = 1
 	}
 	if err := s.store.CreateSchedule(ctx, sch); err != nil {
 		if errors.Is(err, mysql.ErrConflict) {

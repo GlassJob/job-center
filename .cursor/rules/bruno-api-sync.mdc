@@ -1,0 +1,18 @@
+---
+description: 接口变更时同步更新 docs/bruno 请求
+alwaysApply: true
+---
+
+# 接口变更同步 Bruno
+
+改了管理端 HTTP、执行器 WebSocket 或对外协议（路径、方法、查询、请求体、响应字段、错误码）时，同一改动里更新 `job-center/docs/bruno/`。
+
+- 新接口：在对应目录加 `.bru`（如 `admin-services/list-services.bru`），并挂进 `collection.bru` / `folder.bru`。
+- 改字段：更新该请求的 body、docs 说明和示例响应，名字与代码 json 标签一致。
+- 删接口或字段：删掉或改掉对应 `.bru`，不要留已失效的示例。
+- 只改 `docs/bruno/**/*.bru` 里可提交的集合。`environments/local.bru` 已 gitignore，密钥和资源 ID 只放那里或 `local.example.bru` 的占位符，不要写进规则或请求文件。
+
+```text
+❌ 只改 handler / protocol，Bruno 仍是旧路径或旧字段
+✅ 代码、docs/bruno 请求、必要时 docs/protocol-websocket-v1.1.md 一起改
+```

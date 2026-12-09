@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -442,10 +443,6 @@ func (s *Store) ApplyJobRegistration(ctx context.Context, serviceID, code string
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("service_id = ? AND code = ?", serviceID, code).First(&existing).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			timeout := meta.DefaultTimeoutSeconds
-			if timeout == 0 {
-				timeout = 300
-			}
 			j := model.Job{
 				ID:                    idgen.New(),
 				ServiceID:             serviceID,
@@ -461,9 +458,10 @@ func (s *Store) ApplyJobRegistration(ctx context.Context, serviceID, code string
 				MetadataVersion:       1,
 				IdempotencyMode:       model.IdempotencyModeUnknown,
 				SupportsTimeout:       true,
-				DefaultTimeoutSeconds: timeout,
+				DefaultTimeoutSeconds: meta.DefaultTimeoutSeconds,
 				Capabilities:          map[string]any{},
 				Status:                model.JobStatusActive,
+				ExecutorCronPriority:  true,
 				FirstRegisteredAt:     &now,
 				LastRegisteredAt:      &now,
 			}
@@ -508,9 +506,6 @@ func (s *Store) ApplyJobRegistration(ctx context.Context, serviceID, code string
 			}
 			updates["schema_hash"] = meta.SchemaHash
 			updates["metadata_version"] = gorm.Expr("metadata_version + 1")
-			if meta.DefaultTimeoutSeconds > 0 {
-				updates["default_timeout_seconds"] = meta.DefaultTimeoutSeconds
-			}
 		}
 		if err := tx.Model(&model.Job{}).Where("id = ?", existing.ID).Updates(updates).Error; err != nil {
 			return err
@@ -592,6 +587,24 @@ func (s *Store) ListOnlineDeclaredCrons(ctx context.Context, jobID string) ([]st
 	return crons, err
 }
 
+// ListOnlineDeclaredTimezones 返回在线且声明了 cron 的实例时区。未上传时区的行是空字符串。
+func (s *Store) ListOnlineDeclaredTimezones(ctx context.Context, jobID string) ([]string, error) {
+	var zones []string
+	err := s.db.WithContext(ctx).Raw(`
+		SELECT COALESCE(ij.declared_timezone, '')
+		FROM instance_jobs ij
+		INNER JOIN instances i ON i.id = ij.instance_id
+		WHERE ij.job_id = ?
+		  AND i.status = ?
+		  AND ij.declared_cron IS NOT NULL
+		  AND ij.declared_cron != ''
+	`, jobID, model.InstanceStatusOnline).Scan(&zones).Error
+	if zones == nil {
+		zones = []string{}
+	}
+	return zones, err
+}
+
 func (s *Store) RefreshJobDeclaredCron(ctx context.Context, jobID string) error {
 	crons, err := s.ListOnlineDeclaredCrons(ctx, jobID)
 	if err != nil {
@@ -615,6 +628,68 @@ func (s *Store) RefreshJobDeclaredCron(ctx context.Context, jobID string) error 
 		updates["executor_cron_conflict"] = true
 	}
 	return s.db.WithContext(ctx).Model(&model.Job{}).Where("id = ?", jobID).Updates(updates).Error
+}
+
+type TraitVote struct {
+	DataScope    *string
+	Compensation *string
+	Cancellable  *bool
+	Timeout      *uint
+}
+
+func (s *Store) ListOnlineTraitVotes(ctx context.Context, jobID string) ([]TraitVote, error) {
+	type row struct {
+		DataScope    sql.NullString `gorm:"column:declared_data_scope"`
+		Compensation sql.NullString `gorm:"column:declared_compensation"`
+		Cancellable  sql.NullInt64  `gorm:"column:declared_cancellable"`
+		Timeout      sql.NullInt64  `gorm:"column:declared_timeout_seconds"`
+	}
+	var rows []row
+	err := s.db.WithContext(ctx).Raw(`
+		SELECT ij.declared_data_scope, ij.declared_compensation, ij.declared_cancellable, ij.declared_timeout_seconds
+		FROM instance_jobs ij
+		INNER JOIN instances i ON i.id = ij.instance_id
+		WHERE ij.job_id = ? AND i.status = ?
+	`, jobID, model.InstanceStatusOnline).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TraitVote, 0, len(rows))
+	for _, r := range rows {
+		v := TraitVote{}
+		if r.DataScope.Valid && r.DataScope.String != "" {
+			s := r.DataScope.String
+			v.DataScope = &s
+		}
+		if r.Compensation.Valid && r.Compensation.String != "" {
+			s := r.Compensation.String
+			v.Compensation = &s
+		}
+		if r.Cancellable.Valid {
+			b := r.Cancellable.Int64 != 0
+			v.Cancellable = &b
+		}
+		if r.Timeout.Valid && r.Timeout.Int64 >= 0 {
+			n := uint(r.Timeout.Int64)
+			v.Timeout = &n
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (s *Store) UpdateJobColumns(ctx context.Context, jobID string, updates map[string]any) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	return s.db.WithContext(ctx).Model(&model.Job{}).Where("id = ?", jobID).Updates(updates).Error
+}
+
+func (s *Store) UpdateSchedulesByJob(ctx context.Context, jobID string, updates map[string]any) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	return s.db.WithContext(ctx).Model(&model.Schedule{}).Where("job_id = ?", jobID).Updates(updates).Error
 }
 
 func (s *Store) CountOnlineInstancesForJob(ctx context.Context, jobID string) (int64, error) {

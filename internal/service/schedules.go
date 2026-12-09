@@ -12,6 +12,7 @@ import (
 	"github.com/GlassJob/job-center/internal/model"
 	"github.com/GlassJob/job-center/internal/pkg/idgen"
 	"github.com/GlassJob/job-center/internal/pkg/jobmeta"
+	"github.com/GlassJob/job-center/internal/pkg/jobtraits"
 	"github.com/GlassJob/job-center/internal/repository/mysql"
 )
 
@@ -24,12 +25,19 @@ type HorizonGenerator interface {
 }
 
 type Schedules struct {
-	store *mysql.Store
-	gen   HorizonGenerator
+	store           *mysql.Store
+	gen             HorizonGenerator
+	defaultTimezone string
 }
 
 func NewSchedules(store *mysql.Store) *Schedules {
-	return &Schedules{store: store}
+	return &Schedules{store: store, defaultTimezone: "Asia/Shanghai"}
+}
+
+func (s *Schedules) SetDefaultTimezone(tz string) {
+	if tz = strings.TrimSpace(tz); tz != "" {
+		s.defaultTimezone = tz
+	}
 }
 
 func (s *Schedules) SetHorizonGenerator(g HorizonGenerator) {
@@ -204,10 +212,10 @@ func (s *Schedules) Create(ctx context.Context, serviceID, jobID string, in Crea
 			return nil, Invalidf("Cron 表达式")
 		}
 	}
-	tz := "UTC"
+	tz := s.defaultTimezone
 	if in.Timezone != nil {
 		tz = strings.TrimSpace(*in.Timezone)
-		if tz == "" || len(tz) > 64 {
+		if err := jobmeta.ValidTimezone(tz); err != nil {
 			return nil, Invalidf("时区")
 		}
 	}
@@ -219,6 +227,9 @@ func (s *Schedules) Create(ctx context.Context, serviceID, jobID string, in Crea
 		return nil, err
 	}
 	if err := validateJobDefaultParams(job, in.DefaultParams); err != nil {
+		return nil, err
+	}
+	if err := rejectDerivedScheduleFields(job, in.TimeoutSeconds != nil, in.MaxRetries != nil, in.RetryBackoff != nil, in.MisfirePolicy != nil, in.CatchUpMax != nil, in.ConcurrencyPolicy != nil, in.ConcurrencyScope != nil, in.MaxConcurrency != nil); err != nil {
 		return nil, err
 	}
 	if err := validateJSONObject("重试退避", in.RetryBackoff, true); err != nil {
@@ -240,13 +251,7 @@ func (s *Schedules) Create(ctx context.Context, serviceID, jobID string, in Crea
 	if err := validateScheduleEnums(policy, scope, misfire, dispatch); err != nil {
 		return nil, err
 	}
-	timeout := uint(300)
-	if in.TimeoutSeconds != nil {
-		timeout = *in.TimeoutSeconds
-		if timeout < 1 || timeout > 604800 {
-			return nil, Invalidf("超时秒数")
-		}
-	}
+	timeout := job.DefaultTimeoutSeconds
 	var maxRetries uint
 	if in.MaxRetries != nil {
 		maxRetries = *in.MaxRetries
@@ -282,6 +287,25 @@ func (s *Schedules) Create(ctx context.Context, serviceID, jobID string, in Crea
 	}
 	if updatedBy == "" {
 		updatedBy = "admin"
+	}
+	comp, dataScope := "", ""
+	if job.Compensation != nil {
+		comp = *job.Compensation
+	}
+	if job.DataScope != nil {
+		dataScope = *job.DataScope
+	}
+	if mf, retries, ok := jobtraits.CompensationPolicy(comp); ok {
+		misfire = mf
+		maxRetries = retries
+	} else {
+		misfire = model.MisfireSkip
+		maxRetries = 0
+	}
+	if jobtraits.LocksConcurrency(dataScope) {
+		policy = model.ConcurrencyForbid
+		scope = model.ConcurrencyScopeJob
+		maxConc = 1
 	}
 	var params map[string]any
 	if in.DefaultParams != nil {
@@ -338,8 +362,29 @@ func firstNonEmpty(v, def string) string {
 	return v
 }
 
+func rejectDerivedScheduleFields(job *model.Job, timeout, retries, backoff, misfire, catchUp, concPolicy, concScope, maxConc bool) error {
+	if timeout || retries || backoff || misfire || catchUp {
+		return Invalidf("超时、错过策略、追赶和重试由任务声明，不能修改")
+	}
+	scope := ""
+	if job != nil && job.DataScope != nil {
+		scope = *job.DataScope
+	}
+	if jobtraits.LocksConcurrency(scope) && (concPolicy || concScope || maxConc) {
+		return Invalidf("增量或混合任务的并发由任务特征决定，不能修改")
+	}
+	return nil
+}
+
 func (s *Schedules) Patch(ctx context.Context, serviceID, jobID, id string, in PatchScheduleInput, updatedBy string) (*model.ScheduleView, error) {
-	if err := s.ensureJob(ctx, serviceID, jobID); err != nil {
+	job, err := s.store.GetJob(ctx, serviceID, jobID)
+	if errors.Is(err, mysql.ErrNotFound) {
+		return nil, NotFoundf("任务")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := rejectDerivedScheduleFields(job, in.TimeoutSeconds != nil, in.MaxRetries != nil, in.RetryBackoff != nil, in.MisfirePolicy != nil, in.CatchUpMax != nil, in.ConcurrencyPolicy != nil, in.ConcurrencyScope != nil, in.MaxConcurrency != nil); err != nil {
 		return nil, err
 	}
 	if in.Version == nil {
@@ -381,7 +426,7 @@ func (s *Schedules) Patch(ctx context.Context, serviceID, jobID, id string, in P
 	}
 	if in.Timezone != nil {
 		tz := strings.TrimSpace(*in.Timezone)
-		if tz == "" || len(tz) > 64 {
+		if err := jobmeta.ValidTimezone(tz); err != nil {
 			return nil, Invalidf("时区")
 		}
 		p.Timezone = &tz
@@ -494,6 +539,11 @@ func (s *Schedules) Patch(ctx context.Context, serviceID, jobID, id string, in P
 		}
 	}
 	cronChanged := willCron != cur.CronExpression
+	willTZ := cur.Timezone
+	if p.Timezone != nil {
+		willTZ = *p.Timezone
+	}
+	tzChanged := willTZ != cur.Timezone
 	if cronChanged {
 		src := model.ScheduleConfigSourceAdmin
 		p.ConfigSource = &src
@@ -523,7 +573,7 @@ func (s *Schedules) Patch(ctx context.Context, serviceID, jobID, id string, in P
 	if !disabled && (redefined || enabledOn) {
 		s.requestGenerate(ctx, sch)
 	}
-	if cronChanged {
+	if cronChanged || tzChanged {
 		_ = s.store.ClearExecutorCronPriority(ctx, jobID)
 	}
 

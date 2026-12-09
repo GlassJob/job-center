@@ -20,7 +20,7 @@ docs {
   # POST .../executions
   
   可选 `instance_id` 指定实例。无在线实例时 status=QUEUED。
-  `idempotency_key` 可选；勿在本请求 pre-request 里改 body（会破坏 collection HMAC）。
+  `idempotency_key` 只由接口调用方传入，可选。同一个任务下相同的值再次调用返回已有执行。管理端页面不收集。勿在本请求 pre-request 里改 body（会破坏 collection HMAC）。
 }
 
 script:post-response {

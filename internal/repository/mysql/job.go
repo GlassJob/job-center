@@ -16,9 +16,6 @@ func (s *Store) CreateJob(ctx context.Context, j *model.Job) error {
 	if j.IdempotencyMode == "" {
 		j.IdempotencyMode = model.IdempotencyModeUnknown
 	}
-	if j.DefaultTimeoutSeconds == 0 {
-		j.DefaultTimeoutSeconds = 300
-	}
 	if j.Status == "" {
 		j.Status = model.JobStatusActive
 	}

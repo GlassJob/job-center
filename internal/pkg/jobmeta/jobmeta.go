@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/robfig/cron/v3"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -177,6 +178,17 @@ func ValidateParamsMap(schema map[string]any, params json.RawMessage) error {
 		return err
 	}
 	return ValidateParams(raw, params)
+}
+
+func ValidTimezone(tz string) error {
+	tz = strings.TrimSpace(tz)
+	if tz == "" || len(tz) > 64 {
+		return errors.New("invalid IANA timezone")
+	}
+	if _, err := time.LoadLocation(tz); err != nil {
+		return fmt.Errorf("invalid IANA timezone %q", tz)
+	}
+	return nil
 }
 
 func ValidateCron(expr string) error {
