@@ -1,0 +1,16 @@
+meta {
+  name: List job directories
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{base_url}}/v1/admin/services/{{service_id}}/directories
+  body: none
+  auth: none
+}
+
+docs {
+  某个服务下的任务目录树。
+  权限：`job.job.view`。
+}

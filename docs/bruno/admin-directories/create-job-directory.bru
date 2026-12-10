@@ -1,0 +1,23 @@
+meta {
+  name: Create job directory
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{base_url}}/v1/admin/services/{{service_id}}/directories
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "name": "库存",
+    "parent_id": ""
+  }
+}
+
+docs {
+  在服务下创建任务目录。父目录必须属于同一服务。
+  权限：`job.job.manage`。
+}

@@ -23,11 +23,12 @@ func NewJobs(store *mysql.Store) *Jobs {
 }
 
 type CreateJobInput struct {
-	Code                  string `json:"code"`
-	Name                  string `json:"name"`
-	Description           string `json:"description"`
-	Enabled               *bool  `json:"enabled"`
-	DefaultTimeoutSeconds *uint  `json:"default_timeout_seconds"`
+	Code                  string  `json:"code"`
+	Name                  string  `json:"name"`
+	Description           string  `json:"description"`
+	Enabled               *bool   `json:"enabled"`
+	DefaultTimeoutSeconds *uint   `json:"default_timeout_seconds"`
+	DirectoryID           *string `json:"directory_id"`
 }
 
 type PatchJobInput struct {
@@ -36,6 +37,7 @@ type PatchJobInput struct {
 	Enabled               *bool   `json:"enabled"`
 	DefaultTimeoutSeconds *uint   `json:"default_timeout_seconds"`
 	ExecutorCronPriority  *bool   `json:"executor_cron_priority"`
+	DirectoryID           *string `json:"directory_id"`
 }
 
 func (s *Jobs) ensureService(ctx context.Context, serviceID string) error {
@@ -60,7 +62,7 @@ func (s *Jobs) ensureServiceExists(ctx context.Context, serviceID string) error 
 	return err
 }
 
-func (s *Jobs) List(ctx context.Context, serviceID, keyword, status, enabledRaw string, page, limit int) ([]model.JobView, int64, error) {
+func (s *Jobs) List(ctx context.Context, serviceID, keyword, status, enabledRaw string, directory *string, page, limit int) ([]model.JobView, int64, error) {
 	if sid := strings.TrimSpace(serviceID); sid != "" {
 		if err := s.ensureServiceExists(ctx, sid); err != nil {
 			return nil, 0, err
@@ -77,11 +79,11 @@ func (s *Jobs) List(ctx context.Context, serviceID, keyword, status, enabledRaw 
 		}
 		enabled = &v
 	}
-	return s.listJobs(ctx, serviceID, keyword, status, enabled, page, limit, false)
+	return s.listJobs(ctx, serviceID, keyword, status, enabled, directory, page, limit, false)
 }
 
 // ListGlobal 全局任务列表，附带服务字段、调度摘要与最近执行。
-func (s *Jobs) ListGlobal(ctx context.Context, serviceID, keyword, status, enabledRaw string, page, limit int) ([]model.JobView, int64, error) {
+func (s *Jobs) ListGlobal(ctx context.Context, serviceID, keyword, status, enabledRaw string, directory *string, page, limit int) ([]model.JobView, int64, error) {
 	if sid := strings.TrimSpace(serviceID); sid != "" {
 		if err := s.ensureServiceExists(ctx, sid); err != nil {
 			return nil, 0, err
@@ -98,11 +100,11 @@ func (s *Jobs) ListGlobal(ctx context.Context, serviceID, keyword, status, enabl
 		}
 		enabled = &v
 	}
-	return s.listJobs(ctx, serviceID, keyword, status, enabled, page, limit, true)
+	return s.listJobs(ctx, serviceID, keyword, status, enabled, directory, page, limit, true)
 }
 
-func (s *Jobs) listJobs(ctx context.Context, serviceID, keyword, status string, enabled *bool, page, limit int, enrich bool) ([]model.JobView, int64, error) {
-	list, total, err := s.store.ListJobs(ctx, serviceID, keyword, status, enabled, page, limit)
+func (s *Jobs) listJobs(ctx context.Context, serviceID, keyword, status string, enabled *bool, directory *string, page, limit int, enrich bool) ([]model.JobView, int64, error) {
+	list, total, err := s.store.ListJobs(ctx, serviceID, keyword, status, enabled, directory, page, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -114,6 +116,9 @@ func (s *Jobs) listJobs(ctx context.Context, serviceID, keyword, status string, 
 		v.ServiceName = list[i].ServiceName
 		out = append(out, v)
 		jobIDs = append(jobIDs, list[i].ID)
+	}
+	if err := s.fillJobPaths(ctx, out); err != nil {
+		return nil, 0, err
 	}
 	if !enrich || len(jobIDs) == 0 {
 		return out, total, nil
@@ -169,6 +174,7 @@ func (s *Jobs) Get(ctx context.Context, serviceID, id string) (*model.JobView, e
 		return nil, err
 	}
 	v := j.View()
+	s.fillOneJobPath(ctx, &v)
 	if svc, err := s.store.GetService(ctx, j.ServiceID); err == nil {
 		v.ServiceCode = svc.Code
 		v.ServiceName = svc.Name
@@ -233,6 +239,14 @@ func (s *Jobs) Create(ctx context.Context, serviceID string, in CreateJobInput) 
 	if in.Enabled != nil {
 		enabled = *in.Enabled
 	}
+	var directoryID *string
+	if in.DirectoryID != nil && strings.TrimSpace(*in.DirectoryID) != "" {
+		id := strings.TrimSpace(*in.DirectoryID)
+		if err := NewDirectories(s.store).AssignJobDirectory(ctx, serviceID, id); err != nil {
+			return nil, err
+		}
+		directoryID = &id
+	}
 	taken, err := s.store.ExistsJobCode(ctx, serviceID, code, "")
 	if err != nil {
 		return nil, err
@@ -246,6 +260,7 @@ func (s *Jobs) Create(ctx context.Context, serviceID string, in CreateJobInput) 
 		Code:                  code,
 		Name:                  name,
 		Description:           desc,
+		DirectoryID:           directoryID,
 		Enabled:               enabled,
 		IdempotencyMode:       model.IdempotencyModeUnknown,
 		SupportsTimeout:       true,
@@ -265,12 +280,14 @@ func (s *Jobs) Create(ctx context.Context, serviceID string, in CreateJobInput) 
 		return nil, err
 	}
 	v := got.View()
+	s.fillOneJobPath(ctx, &v)
 	return &v, nil
 }
 
 func (s *Jobs) Patch(ctx context.Context, serviceID, id string, in PatchJobInput) (*model.JobView, error) {
 	p := mysql.JobPatch{BumpMetadataVersion: true}
 	changed := false
+	meta := false
 	if in.Name != nil {
 		n := strings.TrimSpace(*in.Name)
 		if n == "" || len(n) > 128 {
@@ -278,6 +295,7 @@ func (s *Jobs) Patch(ctx context.Context, serviceID, id string, in PatchJobInput
 		}
 		p.Name = &n
 		changed = true
+		meta = true
 	}
 	if in.Description != nil {
 		d := strings.TrimSpace(*in.Description)
@@ -286,10 +304,12 @@ func (s *Jobs) Patch(ctx context.Context, serviceID, id string, in PatchJobInput
 		}
 		p.Description = &d
 		changed = true
+		meta = true
 	}
 	if in.Enabled != nil {
 		p.Enabled = in.Enabled
 		changed = true
+		meta = true
 	}
 	if in.DefaultTimeoutSeconds != nil {
 		return nil, Invalidf("超时由任务声明，不能修改")
@@ -297,8 +317,22 @@ func (s *Jobs) Patch(ctx context.Context, serviceID, id string, in PatchJobInput
 	if in.ExecutorCronPriority != nil {
 		p.ExecutorCronPriority = in.ExecutorCronPriority
 		changed = true
+		meta = true
 	}
-	if !changed {
+	if in.DirectoryID != nil {
+		dir := strings.TrimSpace(*in.DirectoryID)
+		if err := NewDirectories(s.store).AssignJobDirectory(ctx, serviceID, dir); err != nil {
+			return nil, err
+		}
+		p.SetDirectory = true
+		changed = true
+		if dir == "" {
+			p.DirectoryID = nil
+		} else {
+			p.DirectoryID = &dir
+		}
+	}
+	if !changed || !meta {
 		p.BumpMetadataVersion = false
 	}
 	j, err := s.store.PatchJob(ctx, serviceID, id, p)
@@ -309,7 +343,42 @@ func (s *Jobs) Patch(ctx context.Context, serviceID, id string, in PatchJobInput
 		return nil, err
 	}
 	v := j.View()
+	s.fillOneJobPath(ctx, &v)
 	return &v, nil
+}
+
+func (s *Jobs) fillOneJobPath(ctx context.Context, v *model.JobView) {
+	if v == nil {
+		return
+	}
+	rows := []model.JobView{*v}
+	if err := s.fillJobPaths(ctx, rows); err != nil {
+		return
+	}
+	v.DirectoryPath = rows[0].DirectoryPath
+}
+
+func (s *Jobs) fillJobPaths(ctx context.Context, list []model.JobView) error {
+	ids := make([]string, 0, len(list))
+	seen := map[string]struct{}{}
+	for i := range list {
+		if _, ok := seen[list[i].ServiceID]; ok {
+			continue
+		}
+		seen[list[i].ServiceID] = struct{}{}
+		ids = append(ids, list[i].ServiceID)
+	}
+	dirs, err := s.store.ListJobDirectoriesByServices(ctx, ids)
+	if err != nil {
+		return err
+	}
+	paths := model.DirectoryPaths(dirs)
+	for i := range list {
+		if list[i].DirectoryID != nil {
+			list[i].DirectoryPath = paths[*list[i].DirectoryID]
+		}
+	}
+	return nil
 }
 
 type DeleteJobResult struct {

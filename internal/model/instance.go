@@ -47,14 +47,18 @@ type Instance struct {
 func (Instance) TableName() string { return "instances" }
 
 type InstanceJobView struct {
-	JobID            string    `json:"job_id"`
-	JobCode          string    `json:"job_code"`
-	JobName          string    `json:"job_name,omitempty" gorm:"column:job_name"`
-	HandlerVersion   string    `json:"handler_version"`
-	MaxConcurrency   *uint     `json:"max_concurrency,omitempty"`
-	DeclaredCron     *string   `json:"declared_cron,omitempty"`
-	DeclaredTimezone *string   `json:"declared_timezone,omitempty"`
-	RegisteredAt     time.Time `json:"registered_at"`
+	JobID                string    `json:"job_id" gorm:"column:job_id"`
+	JobCode              string    `json:"job_code" gorm:"column:job_code"`
+	JobName              string    `json:"job_name" gorm:"column:job_name"`
+	HandlerVersion       string    `json:"handler_version" gorm:"column:handler_version"`
+	MaxConcurrency       *uint     `json:"max_concurrency,omitempty" gorm:"column:max_concurrency"`
+	DeclaredCron         *string   `json:"declared_cron,omitempty" gorm:"column:declared_cron"`
+	DeclaredTimezone     string    `json:"declared_timezone" gorm:"column:declared_timezone"`
+	DeclaredDataScope    string    `json:"declared_data_scope" gorm:"column:declared_data_scope"`
+	DeclaredCompensation string    `json:"declared_compensation" gorm:"column:declared_compensation"`
+	DeclaredCancellable  *bool     `json:"declared_cancellable" gorm:"column:declared_cancellable"`
+	DeclaredTimeout      *uint     `json:"declared_timeout_seconds" gorm:"column:declared_timeout_seconds"`
+	RegisteredAt         time.Time `json:"registered_at" gorm:"column:registered_at"`
 }
 
 type InstanceView struct {

@@ -1,0 +1,16 @@
+meta {
+  name: List service directories
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{base_url}}/v1/admin/directories
+  body: none
+  auth: none
+}
+
+docs {
+  服务目录树。`service_id` 为空。`path` 用 `/` 拼父链。
+  权限：`job.service.view`。
+}

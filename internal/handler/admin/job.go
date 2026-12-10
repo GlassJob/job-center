@@ -21,7 +21,7 @@ func (h *JobHandler) List(c *gin.Context) {
 	serviceID := c.Param("serviceId")
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
-	list, total, err := h.Jobs.List(c.Request.Context(), serviceID, c.Query("keyword"), c.Query("status"), c.Query("enabled"), page, limit)
+	list, total, err := h.Jobs.List(c.Request.Context(), serviceID, c.Query("keyword"), c.Query("status"), c.Query("enabled"), directoryQuery(c), page, limit)
 	if errors.Is(err, service.ErrNotFound) {
 		response.Fail(c, http.StatusNotFound, 40400, "服务不存在")
 		return
@@ -46,6 +46,7 @@ func (h *JobHandler) ListGlobal(c *gin.Context) {
 		c.Query("keyword"),
 		c.Query("status"),
 		c.Query("enabled"),
+		directoryQuery(c),
 		page,
 		limit,
 	)

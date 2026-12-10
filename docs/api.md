@@ -83,8 +83,31 @@ Rotate 会重新生成 `secret`/`secret_enc`/`secret_hash`；旧行无 `secret_e
 
 List query：`page` / `limit` / `status`（`ONLINE`\|`OFFLINE`\|`DRAINING`\|`SUSPECT`\|`REGISTERING`）/ `keyword`（匹配 id、instance_key、hostname、ip）/ 全局列表另支持 `service_id`。
 
-响应字段要点：`instance_key`、`status`、`running_count` / `max_concurrency`、`last_heartbeat_at`、`jobs[]`（`job_id` / `job_code` / `job_name` / `handler_version`）；全局列表含 `service_code` / `service_name`。  
+响应字段要点：`instance_key`、`status`、`running_count` / `max_concurrency`、`last_heartbeat_at`、`jobs[]`（`job_id` / `job_code` / `job_name` / `handler_version` / `declared_cron` / `declared_timezone` / `declared_data_scope` / `declared_compensation` / `declared_cancellable` / `declared_timeout_seconds`）。未声明时范围、补偿、时区为空字符串，可取消和超时为 `null`；超时 `0` 表示不超时。全局列表含 `service_code` / `service_name`。  
 实例由 Executor WS 自注册，本轮不提供创建/踢线等写接口。
+
+---
+
+## Admin：目录
+
+服务目录是全局一棵树。任务目录属于某一个服务。执行器注册不修改目录。
+
+| 方法 | 路径 | 权限 |
+|------|------|------|
+| GET | `/v1/admin/directories` | `job.service.view` |
+| POST | `/v1/admin/directories` | `job.service.manage` |
+| PATCH | `/v1/admin/directories/:directoryId` | `job.service.manage` |
+| DELETE | `/v1/admin/directories/:directoryId` | `job.service.manage` |
+| GET | `/v1/admin/services/:serviceId/directories` | `job.job.view` |
+| POST | `/v1/admin/services/:serviceId/directories` | `job.job.manage` |
+| PATCH | `/v1/admin/services/:serviceId/directories/:directoryId` | `job.job.manage` |
+| DELETE | `/v1/admin/services/:serviceId/directories/:directoryId` | `job.job.manage` |
+
+创建 body：`name`、可选 `parent_id`。名称不能为空，也不能包含 `/`。同一父目录下名称唯一。修改可改 `name` 和 `parent_id`；`parent_id` 为空表示移到根。不能把目录移动到自身或子孙。目录下还有子目录、服务或任务时删除返回 409。
+
+节点字段：`id`、`name`、`parent_id`、`service_id`（服务目录为空）、`path`（如 `京东/海外仓`）。
+
+服务和任务的列表、详情增加 `directory_id` 与 `directory_path`。列表 query `directory_id`：不传表示全部；空字符串表示未归类；传目录 ID 只返回直接挂在该目录下的记录。创建和修改时 `directory_id` 为空表示未归类。
 
 ---
 
@@ -99,7 +122,7 @@ List query：`page` / `limit` / `status`（`ONLINE`\|`OFFLINE`\|`DRAINING`\|`SUS
 | GET | `/v1/admin/triggers` | `job.schedule.view` |
 | GET | `/v1/admin/services` | `job.service.view` |
 
-- `GET /jobs` query：`keyword` / `service_id` / `status` / `enabled` / `page` / `limit`。列表项在 `JobView` 上含 `service_code`/`service_name`、`schedules[]` 摘要、`last_execution_id/status/at`。
+- `GET /jobs` query：`keyword` / `service_id` / `status` / `enabled` / `directory_id` / `page` / `limit`。列表项在 `JobView` 上含 `service_code`/`service_name`、`directory_id`/`directory_path`、`data_scope`、`compensation`、`default_timeout_seconds`、`supports_cancel`、`schedules[]` 摘要（含 `timeout_seconds` / `max_retries` / `misfire_policy` / `concurrency_policy`）、`last_execution_id/status/at`。未声明时 `data_scope` 与 `compensation` 为空字符串。
 - `GET /overview`：`service_count` / `job_count` / `enabled_job_count` / `instance_counts` / `execution_today` / `upcoming[]` / `recent_failed[]`。
 - `GET /scheduler`：三循环工作状态 `claim` / `generate` / `queued`（`phase`：`IDLE`\|`RUNNING`\|`SLEEPING`\|`DISABLED`\|`STOPPED`，含 `detail` / 最近起止时间）。当前无 Prometheus metrics。
 - `POST /scheduler/regenerate`：全平台 enabled+cron 排班**先删再插**（同步），返回 `total` / `succeeded` / `failed` / `errors[]`。
@@ -136,7 +159,7 @@ List query：`page` / `limit` / `status`（`ONLINE`\|`OFFLINE`\|`DRAINING`\|`SUS
 执行列表 query：`keyword` / `service_id` / `job_id` / `status` / `instance_id` / `created_from` / `created_to` / `page` / `limit`。  
 列表项在 `ExecutionView` 上含 `job_name` / `service_code` / `service_name`（列表省略大体量 `params`/`result`）。  
 日志 query：`after`（sequence 游标）/ `limit` / `attempt_id`；Executor `task.log` 写入 `execution_logs`。  
-执行详情中的 `attempt` 含日志统计：物理列 `log_{info,warn,error}_{collected,dropped}`；虚拟列 `log_warn_count` / `log_error_count`（= collected + dropped）。
+执行详情中的 `attempt` 含日志统计：物理列 `log_{info,warn,error}_{collected,dropped}`；虚拟列 `log_warn_count` / `log_error_count`（= collected + dropped）。也含这次尝试的游标：`state_before` / `state_version` 是派发时的 `job_states.default`，`state_after` 是本次 checkpoint 或 `next_state` 写回的值。列表省略这两段 JSON。
 
 Create body：
 

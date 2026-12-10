@@ -19,6 +19,7 @@ type Job struct {
 	Code                  string         `gorm:"column:code"`
 	Name                  string         `gorm:"column:name"`
 	Description           string         `gorm:"column:description"`
+	DirectoryID           *string        `gorm:"column:directory_id"`
 	DataScope             *string        `gorm:"column:data_scope"`
 	Compensation          *string        `gorm:"column:compensation"`
 	Enabled               bool           `gorm:"column:enabled"`
@@ -56,8 +57,10 @@ type JobView struct {
 	Code                  string            `json:"code"`
 	Name                  string            `json:"name"`
 	Description           string            `json:"description,omitempty"`
-	DataScope             string            `json:"data_scope,omitempty"`
-	Compensation          string            `json:"compensation,omitempty"`
+	DirectoryID           *string           `json:"directory_id"`
+	DirectoryPath         string            `json:"directory_path"`
+	DataScope             string            `json:"data_scope"`
+	Compensation          string            `json:"compensation"`
 	Enabled               bool              `json:"enabled"`
 	Language              string            `json:"language,omitempty"`
 	Handler               string            `json:"handler,omitempty"`
@@ -115,6 +118,7 @@ func (j *Job) View() JobView {
 		Code:                  j.Code,
 		Name:                  j.Name,
 		Description:           j.Description,
+		DirectoryID:           j.DirectoryID,
 		DataScope:             deref(j.DataScope),
 		Compensation:          deref(j.Compensation),
 		Enabled:               j.Enabled,

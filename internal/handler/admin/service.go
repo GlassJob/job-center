@@ -21,7 +21,7 @@ type ServiceHandler struct {
 func (h *ServiceHandler) List(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
-	list, total, err := h.Services.ListServices(c.Request.Context(), c.Query("keyword"), page, limit)
+	list, total, err := h.Services.ListServices(c.Request.Context(), c.Query("keyword"), directoryQuery(c), page, limit)
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, 50000, "查询服务失败")
 		return
@@ -111,6 +111,14 @@ func (h *ServiceHandler) Patch(c *gin.Context) {
 		Result:       "SUCCESS",
 	})
 	response.OK(c, svc)
+}
+
+func directoryQuery(c *gin.Context) *string {
+	if !c.Request.URL.Query().Has("directory_id") {
+		return nil
+	}
+	v := strings.TrimSpace(c.Query("directory_id"))
+	return &v
 }
 
 func parseHardQuery(c *gin.Context) bool {

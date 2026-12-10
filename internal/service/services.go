@@ -22,9 +22,10 @@ func NewServices(store *mysql.Store) *Services {
 }
 
 type CreateServiceInput struct {
-	Code        string `json:"code"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Code        string  `json:"code"`
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	DirectoryID *string `json:"directory_id"`
 }
 
 func (s *Services) CreateService(ctx context.Context, in CreateServiceInput) (*model.Service, error) {
@@ -39,11 +40,20 @@ func (s *Services) CreateService(ctx context.Context, in CreateServiceInput) (*m
 	if len(in.Description) > 1000 {
 		return nil, Invalidf("描述")
 	}
+	var directoryID *string
+	if in.DirectoryID != nil && strings.TrimSpace(*in.DirectoryID) != "" {
+		id := strings.TrimSpace(*in.DirectoryID)
+		if err := NewDirectories(s.store).AssignServiceDirectory(ctx, id); err != nil {
+			return nil, err
+		}
+		directoryID = &id
+	}
 	svc := &model.Service{
 		ID:          idgen.New(),
 		Code:        code,
 		Name:        name,
 		Description: strings.TrimSpace(in.Description),
+		DirectoryID: directoryID,
 		Status:      model.ServiceStatusActive,
 	}
 	if err := s.store.CreateService(ctx, svc); err != nil {
@@ -52,7 +62,12 @@ func (s *Services) CreateService(ctx context.Context, in CreateServiceInput) (*m
 		}
 		return nil, err
 	}
-	return s.store.GetService(ctx, svc.ID)
+	got, err := s.store.GetService(ctx, svc.ID)
+	if err != nil {
+		return nil, err
+	}
+	s.fillServicePath(ctx, got)
+	return got, nil
 }
 
 func (s *Services) GetService(ctx context.Context, id string) (*model.ServiceDetail, error) {
@@ -60,17 +75,27 @@ func (s *Services) GetService(ctx context.Context, id string) (*model.ServiceDet
 	if errors.Is(err, mysql.ErrNotFound) {
 		return nil, ErrNotFound
 	}
-	return d, err
+	if err != nil {
+		return nil, err
+	}
+	s.fillServicePath(ctx, &d.Service)
+	return d, nil
 }
 
-func (s *Services) ListServices(ctx context.Context, keyword string, page, limit int) ([]model.ServiceDetail, int64, error) {
-	return s.store.ListServices(ctx, keyword, page, limit)
+func (s *Services) ListServices(ctx context.Context, keyword string, directory *string, page, limit int) ([]model.ServiceDetail, int64, error) {
+	list, total, err := s.store.ListServices(ctx, keyword, directory, page, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	s.fillServicePaths(ctx, list)
+	return list, total, nil
 }
 
 type PatchServiceInput struct {
 	Name        *string `json:"name"`
 	Description *string `json:"description"`
 	Status      *string `json:"status"`
+	DirectoryID *string `json:"directory_id"`
 }
 
 func (s *Services) PatchService(ctx context.Context, id string, in PatchServiceInput) (*model.Service, error) {
@@ -96,11 +121,54 @@ func (s *Services) PatchService(ctx context.Context, id string, in PatchServiceI
 		}
 		p.Status = &st
 	}
+	if in.DirectoryID != nil {
+		id := strings.TrimSpace(*in.DirectoryID)
+		if err := NewDirectories(s.store).AssignServiceDirectory(ctx, id); err != nil {
+			return nil, err
+		}
+		p.SetDirectory = true
+		if id == "" {
+			p.DirectoryID = nil
+		} else {
+			p.DirectoryID = &id
+		}
+	}
 	svc, err := s.store.PatchService(ctx, id, p)
 	if errors.Is(err, mysql.ErrNotFound) {
 		return nil, ErrNotFound
 	}
-	return svc, err
+	if err != nil {
+		return nil, err
+	}
+	s.fillServicePath(ctx, svc)
+	return svc, nil
+}
+
+func (s *Services) fillServicePath(ctx context.Context, svc *model.Service) {
+	if svc == nil || svc.DirectoryID == nil || *svc.DirectoryID == "" {
+		return
+	}
+	dirs, err := s.store.ListServiceDirectories(ctx)
+	if err != nil {
+		return
+	}
+	svc.DirectoryPath = model.DirectoryPaths(dirs)[*svc.DirectoryID]
+}
+
+func (s *Services) fillServicePaths(ctx context.Context, list []model.ServiceDetail) {
+	if len(list) == 0 {
+		return
+	}
+	dirs, err := s.store.ListServiceDirectories(ctx)
+	if err != nil {
+		return
+	}
+	paths := model.DirectoryPaths(dirs)
+	for i := range list {
+		if list[i].DirectoryID != nil {
+			list[i].DirectoryPath = paths[*list[i].DirectoryID]
+		}
+	}
 }
 
 type DeleteServiceResult struct {

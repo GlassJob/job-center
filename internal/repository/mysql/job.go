@@ -69,7 +69,7 @@ type JobListRow struct {
 	ServiceName string `gorm:"column:service_name"`
 }
 
-func (s *Store) ListJobs(ctx context.Context, serviceID, keyword, status string, enabled *bool, page, limit int) ([]JobListRow, int64, error) {
+func (s *Store) ListJobs(ctx context.Context, serviceID, keyword, status string, enabled *bool, directory *string, page, limit int) ([]JobListRow, int64, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -96,6 +96,7 @@ func (s *Store) ListJobs(ctx context.Context, serviceID, keyword, status string,
 	if enabled != nil {
 		countQ = countQ.Where("j.enabled = ?", *enabled)
 	}
+	applyJobDirectory(countQ, directory)
 	var total int64
 	if err := countQ.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -120,12 +121,24 @@ func (s *Store) ListJobs(ctx context.Context, serviceID, keyword, status string,
 	if enabled != nil {
 		q = q.Where("j.enabled = ?", *enabled)
 	}
+	applyJobDirectory(q, directory)
 	var list []JobListRow
 	err := q.Order("j.created_at DESC").Limit(limit).Offset((page - 1) * limit).Scan(&list).Error
 	if list == nil {
 		list = []JobListRow{}
 	}
 	return list, total, err
+}
+
+func applyJobDirectory(q *gorm.DB, directory *string) {
+	if directory == nil {
+		return
+	}
+	if strings.TrimSpace(*directory) == "" {
+		q.Where("j.directory_id IS NULL")
+		return
+	}
+	q.Where("j.directory_id = ?", strings.TrimSpace(*directory))
 }
 
 func (s *Store) ListSchedulesByJobIDs(ctx context.Context, jobIDs []string) ([]model.Schedule, error) {
@@ -148,6 +161,8 @@ type JobPatch struct {
 	DefaultTimeoutSeconds *uint
 	Status                *string
 	ExecutorCronPriority  *bool
+	DirectoryID           *string
+	SetDirectory          bool
 	BumpMetadataVersion   bool
 }
 
@@ -177,6 +192,13 @@ func (s *Store) PatchJob(ctx context.Context, serviceID, id string, p JobPatch) 
 	}
 	if p.ExecutorCronPriority != nil {
 		updates["executor_cron_priority"] = *p.ExecutorCronPriority
+	}
+	if p.SetDirectory {
+		if p.DirectoryID == nil || strings.TrimSpace(*p.DirectoryID) == "" {
+			updates["directory_id"] = nil
+		} else {
+			updates["directory_id"] = strings.TrimSpace(*p.DirectoryID)
+		}
 	}
 	if len(updates) == 0 {
 		return s.GetJob(ctx, serviceID, id)

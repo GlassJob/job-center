@@ -48,6 +48,7 @@ func NewRouter(d Deps) *App {
 		Nonces: auth.NewNonceCache(10 * time.Minute),
 	}
 	services := service.NewServices(d.Store)
+	directories := service.NewDirectories(d.Store)
 	clients := service.NewClients(d.Store, d.Pepper)
 	creds := service.NewCredentials(d.Store, d.Pepper)
 	jobs := service.NewJobs(d.Store)
@@ -64,6 +65,7 @@ func NewRouter(d Deps) *App {
 	executions := service.NewExecutions(d.Store, hub, d.WebSocket.LeaseTTLDuration())
 	gw := gateway.NewServer(hub, exec, executions, d.WebSocket, d.Log)
 	svcH := &admin.ServiceHandler{Services: services, Store: d.Store}
+	dirH := &admin.DirectoryHandler{Directories: directories, Store: d.Store}
 	cliH := &admin.ClientHandler{Clients: clients, Store: d.Store}
 	credH := &admin.CredentialHandler{Credentials: creds, Store: d.Store}
 	jobH := &admin.JobHandler{Jobs: jobs, Store: d.Store}
@@ -85,6 +87,11 @@ func NewRouter(d Deps) *App {
 		adminAPI.GET("/executions", middleware.Auth(authCfg, "job.job.view"), exH.List)
 		adminAPI.GET("/instances", middleware.Auth(authCfg, "job.instance.view"), instH.ListGlobal)
 
+		adminAPI.GET("/directories", middleware.Auth(authCfg, "job.service.view"), dirH.ListService)
+		adminAPI.POST("/directories", middleware.Auth(authCfg, "job.service.manage"), dirH.CreateService)
+		adminAPI.PATCH("/directories/:directoryId", middleware.Auth(authCfg, "job.service.manage"), dirH.PatchService)
+		adminAPI.DELETE("/directories/:directoryId", middleware.Auth(authCfg, "job.service.manage"), dirH.DeleteService)
+
 		adminAPI.GET("/services", middleware.Auth(authCfg, "job.service.view"), svcH.List)
 		adminAPI.GET("/services/:serviceId", middleware.Auth(authCfg, "job.service.view"), svcH.Get)
 		adminAPI.POST("/services", middleware.Auth(authCfg, "job.service.manage"), svcH.Create)
@@ -100,6 +107,11 @@ func NewRouter(d Deps) *App {
 
 		adminAPI.GET("/services/:serviceId/instances", middleware.Auth(authCfg, "job.instance.view"), instH.List)
 		adminAPI.GET("/services/:serviceId/instances/:instanceId", middleware.Auth(authCfg, "job.instance.view"), instH.Get)
+
+		adminAPI.GET("/services/:serviceId/directories", middleware.Auth(authCfg, "job.job.view"), dirH.ListJobs)
+		adminAPI.POST("/services/:serviceId/directories", middleware.Auth(authCfg, "job.job.manage"), dirH.CreateJob)
+		adminAPI.PATCH("/services/:serviceId/directories/:directoryId", middleware.Auth(authCfg, "job.job.manage"), dirH.PatchJob)
+		adminAPI.DELETE("/services/:serviceId/directories/:directoryId", middleware.Auth(authCfg, "job.job.manage"), dirH.DeleteJob)
 
 		adminAPI.GET("/services/:serviceId/jobs", middleware.Auth(authCfg, "job.job.view"), jobH.List)
 		adminAPI.POST("/services/:serviceId/jobs", middleware.Auth(authCfg, "job.job.manage"), jobH.Create)

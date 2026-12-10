@@ -1,0 +1,23 @@
+meta {
+  name: Create service directory
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{base_url}}/v1/admin/directories
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "name": "京东",
+    "parent_id": ""
+  }
+}
+
+docs {
+  创建服务目录。`parent_id` 为空表示根。名称不能包含 `/`。
+  权限：`job.service.manage`。
+}

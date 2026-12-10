@@ -429,6 +429,8 @@ func (s *Executions) List(ctx context.Context, keyword, serviceID, jobID, status
 		v.Result = nil
 		if v.Attempt != nil {
 			v.Attempt.Result = nil
+			v.Attempt.StateBefore = nil
+			v.Attempt.StateAfter = nil
 		}
 		out = append(out, v)
 	}
@@ -620,6 +622,13 @@ func (s *Executions) Get(ctx context.Context, serviceID, jobID, executionID stri
 	var att *model.Attempt
 	if e.CurrentAttemptID != nil && *e.CurrentAttemptID != "" {
 		att, _ = s.store.GetAttempt(ctx, *e.CurrentAttemptID)
+	}
+	if att != nil && len(att.StateAfter) == 0 {
+		if st, err := s.store.GetJobStateByKey(ctx, e.JobID, RuntimeStateKey); err == nil && st != nil && st.UpdatedByExecutionID == e.ID {
+			if raw, err := json.Marshal(st.Value); err == nil && len(raw) > 0 {
+				att.StateAfter = raw
+			}
+		}
 	}
 	v := e.View(att)
 	if job, err := s.store.GetJobByID(ctx, e.JobID); err == nil && job != nil {
@@ -876,17 +885,19 @@ func (s *Executions) dispatch(ctx context.Context, exec *model.Execution, job *m
 		DeadlineAt:     deadlineAt,
 		CancelState:    model.CancelNone,
 	}
+	params := exec.Params
+	if len(params) == 0 {
+		params = json.RawMessage(`{}`)
+	}
+	stateRaw, stateVer := s.loadRuntimeState(ctx, job.ID)
+	a.StateBefore = stateRaw
+	a.StateVersion = stateVer
 	if err := s.store.CreateAttempt(ctx, a); err != nil {
 		return nil, err
 	}
 	if err := s.store.SetExecutionDispatching(ctx, exec.ID, a.ID, attemptNo); err != nil {
 		return nil, err
 	}
-	params := exec.Params
-	if len(params) == 0 {
-		params = json.RawMessage(`{}`)
-	}
-	stateRaw, stateVer := s.loadRuntimeState(ctx, job.ID)
 	msg := protocol.TaskExecute{
 		ExecutionID:    exec.ID,
 		AttemptID:      a.ID,
@@ -996,7 +1007,7 @@ func (s *Executions) OnCompleted(ctx context.Context, instanceID string, msg pro
 		"error_message":  "",
 	})
 	if len(msg.NextState) > 0 && string(msg.NextState) != "null" {
-		_ = s.persistRuntimeState(ctx, a.JobID, a.ExecutionID, msg.NextState)
+		_ = s.persistRuntimeState(ctx, a.JobID, a.ExecutionID, a.ID, msg.NextState)
 	}
 	if a.InstanceID != nil {
 		_ = s.store.AdjustInstanceRunning(ctx, *a.InstanceID, -1)
@@ -1153,7 +1164,7 @@ func (s *Executions) OnCheckpoint(ctx context.Context, instanceID string, msg pr
 	if err != nil {
 		return rejectAck(msg.AttemptID, err)
 	}
-	if err := s.persistRuntimeState(ctx, a.JobID, a.ExecutionID, msg.State); err != nil {
+	if err := s.persistRuntimeState(ctx, a.JobID, a.ExecutionID, a.ID, msg.State); err != nil {
 		return &protocol.TaskResultAck{
 			Status: "REJECTED", AttemptID: msg.AttemptID, ErrorCode: "STATE_PERSIST_FAILED", Message: err.Error(),
 		}
@@ -1176,7 +1187,7 @@ func (s *Executions) loadRuntimeState(ctx context.Context, jobID string) (json.R
 	return raw, st.Version
 }
 
-func (s *Executions) persistRuntimeState(ctx context.Context, jobID, executionID string, raw json.RawMessage) error {
+func (s *Executions) persistRuntimeState(ctx context.Context, jobID, executionID, attemptID string, raw json.RawMessage) error {
 	if len(raw) == 0 || string(raw) == "null" {
 		raw = json.RawMessage(`{}`)
 	}
@@ -1187,8 +1198,19 @@ func (s *Executions) persistRuntimeState(ctx context.Context, jobID, executionID
 	if value == nil {
 		value = map[string]any{}
 	}
-	_, err := s.store.UpsertJobStateByKey(ctx, jobID, RuntimeStateKey, value, "executor", executionID)
-	return err
+	if _, err := s.store.UpsertJobStateByKey(ctx, jobID, RuntimeStateKey, value, "executor", executionID); err != nil {
+		return err
+	}
+	if attemptID != "" {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		_ = s.store.UpdateAttemptFields(ctx, attemptID, map[string]any{
+			"state_after": encoded,
+		})
+	}
+	return nil
 }
 
 func (s *Executions) finalizeFailed(ctx context.Context, a *model.Attempt, finished time.Time, reason, errCode, errMsg string, exitCode *int) error {

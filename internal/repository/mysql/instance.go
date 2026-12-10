@@ -156,7 +156,7 @@ func (s *Store) ListInstances(ctx context.Context, serviceID, keyword, status st
 func (s *Store) ListInstanceJobViews(ctx context.Context, instanceID string) ([]model.InstanceJobView, error) {
 	var rows []model.InstanceJobView
 	err := s.db.WithContext(ctx).Table("instance_jobs AS ij").
-		Select("ij.job_id, j.code AS job_code, COALESCE(j.name,'') AS job_name, ij.handler_version, ij.max_concurrency, ij.declared_cron, ij.registered_at").
+		Select("ij.job_id, j.code AS job_code, COALESCE(j.name,'') AS job_name, ij.handler_version, ij.max_concurrency, ij.declared_cron, ij.declared_timezone, ij.declared_data_scope, ij.declared_compensation, ij.declared_cancellable, ij.declared_timeout_seconds, ij.registered_at").
 		Joins("LEFT JOIN jobs AS j ON j.id = ij.job_id").
 		Where("ij.instance_id = ?", instanceID).
 		Order("j.code ASC").

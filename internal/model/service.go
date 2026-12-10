@@ -8,13 +8,15 @@ const (
 )
 
 type Service struct {
-	ID          string    `json:"id" gorm:"column:id;primaryKey"`
-	Code        string    `json:"code" gorm:"column:code"`
-	Name        string    `json:"name" gorm:"column:name"`
-	Description string    `json:"description,omitempty" gorm:"column:description"`
-	Status      string    `json:"status" gorm:"column:status"`
-	CreatedAt   time.Time `json:"created_at" gorm:"column:created_at"`
-	UpdatedAt   time.Time `json:"updated_at" gorm:"column:updated_at"`
+	ID            string    `json:"id" gorm:"column:id;primaryKey"`
+	Code          string    `json:"code" gorm:"column:code"`
+	Name          string    `json:"name" gorm:"column:name"`
+	Description   string    `json:"description,omitempty" gorm:"column:description"`
+	DirectoryID   *string   `json:"directory_id" gorm:"column:directory_id"`
+	DirectoryPath string    `json:"directory_path" gorm:"-"`
+	Status        string    `json:"status" gorm:"column:status"`
+	CreatedAt     time.Time `json:"created_at" gorm:"column:created_at"`
+	UpdatedAt     time.Time `json:"updated_at" gorm:"column:updated_at"`
 }
 
 func (Service) TableName() string { return "services" }

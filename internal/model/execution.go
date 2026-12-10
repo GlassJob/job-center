@@ -6,17 +6,17 @@ import (
 )
 
 const (
-	ExecStatusPending      = "PENDING"
-	ExecStatusQueued       = "QUEUED"
-	ExecStatusDispatching  = "DISPATCHING"
-	ExecStatusRunning      = "RUNNING"
-	ExecStatusRetryWait    = "RETRY_WAIT"
-	ExecStatusSucceeded    = "SUCCEEDED"
-	ExecStatusFailed       = "FAILED"
-	ExecStatusCancelled    = "CANCELLED"
-	ExecStatusTimedOut     = "TIMED_OUT"
-	ExecStatusSkipped      = "SKIPPED"
-	ExecStatusUnknown      = "UNKNOWN"
+	ExecStatusPending     = "PENDING"
+	ExecStatusQueued      = "QUEUED"
+	ExecStatusDispatching = "DISPATCHING"
+	ExecStatusRunning     = "RUNNING"
+	ExecStatusRetryWait   = "RETRY_WAIT"
+	ExecStatusSucceeded   = "SUCCEEDED"
+	ExecStatusFailed      = "FAILED"
+	ExecStatusCancelled   = "CANCELLED"
+	ExecStatusTimedOut    = "TIMED_OUT"
+	ExecStatusSkipped     = "SKIPPED"
+	ExecStatusUnknown     = "UNKNOWN"
 
 	TriggerManual = "MANUAL"
 	TriggerAPI    = "API"
@@ -33,13 +33,13 @@ const (
 	AttemptTimedOut     = "TIMED_OUT"
 	AttemptLost         = "LOST"
 
-	CancelNone               = "NONE"
-	CancelRequested          = "REQUESTED"
-	CancelSent               = "SENT"
-	CancelAcked              = "ACKED"
-	CancelStopped            = "STOPPED"
-	CancelFailed             = "FAILED"
-	CancelUnconfirmed        = "CANCEL_UNCONFIRMED"
+	CancelNone        = "NONE"
+	CancelRequested   = "REQUESTED"
+	CancelSent        = "SENT"
+	CancelAcked       = "ACKED"
+	CancelStopped     = "STOPPED"
+	CancelFailed      = "FAILED"
+	CancelUnconfirmed = "CANCEL_UNCONFIRMED"
 )
 
 type Execution struct {
@@ -119,6 +119,9 @@ type Attempt struct {
 	ErrorMessage      string          `gorm:"column:error_message"`
 	ErrorDetail       string          `gorm:"column:error_detail"`
 	Result            json.RawMessage `gorm:"column:result;type:json"`
+	StateBefore       json.RawMessage `gorm:"column:state_before;type:json"`
+	StateVersion      uint64          `gorm:"column:state_version"`
+	StateAfter        json.RawMessage `gorm:"column:state_after;type:json"`
 	LastLogSeq        uint64          `gorm:"column:last_log_seq"`
 	LogInfoCollected  uint            `gorm:"column:log_info_collected"`
 	LogWarnCollected  uint            `gorm:"column:log_warn_collected"`
@@ -226,6 +229,9 @@ type AttemptView struct {
 	ProgressMessage   string          `json:"progress_message,omitempty"`
 	CancelState       string          `json:"cancel_state,omitempty"`
 	Result            json.RawMessage `json:"result,omitempty"`
+	StateBefore       json.RawMessage `json:"state_before,omitempty"`
+	StateVersion      uint64          `json:"state_version"`
+	StateAfter        json.RawMessage `json:"state_after,omitempty"`
 	ErrorCode         string          `json:"error_code,omitempty"`
 	ErrorMessage      string          `json:"error_message,omitempty"`
 	LogInfoCollected  uint            `json:"log_info_collected"`
@@ -257,7 +263,8 @@ func (e *Execution) View(a *Attempt) ExecutionView {
 			StartedAt: a.StartedAt, FinishedAt: a.FinishedAt,
 			ProgressPercent: a.ProgressPercent, ProgressMessage: a.ProgressMessage,
 			CancelState: a.CancelState,
-			Result: a.Result, ErrorCode: a.ErrorCode, ErrorMessage: a.ErrorMessage,
+			Result:      a.Result, StateBefore: a.StateBefore, StateVersion: a.StateVersion, StateAfter: a.StateAfter,
+			ErrorCode: a.ErrorCode, ErrorMessage: a.ErrorMessage,
 			LogInfoCollected: a.LogInfoCollected, LogWarnCollected: a.LogWarnCollected, LogErrorCollected: a.LogErrorCollected,
 			LogInfoDropped: a.LogInfoDropped, LogWarnDropped: a.LogWarnDropped, LogErrorDropped: a.LogErrorDropped,
 			LogWarnCount: a.LogWarnCount, LogErrorCount: a.LogErrorCount,

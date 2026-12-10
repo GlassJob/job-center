@@ -33,7 +33,7 @@ func (s *Store) GetService(ctx context.Context, id string) (*model.Service, erro
 }
 
 const serviceDetailSelect = `
-		SELECT s.id, s.code, s.name, COALESCE(s.description,'') AS description, s.status, s.created_at, s.updated_at,
+		SELECT s.id, s.code, s.name, COALESCE(s.description,'') AS description, s.directory_id, s.status, s.created_at, s.updated_at,
 			(SELECT COUNT(*) FROM jobs WHERE service_id = s.id) AS job_count,
 			(SELECT COUNT(*) FROM instances WHERE service_id = s.id) AS instance_count,
 			(SELECT COUNT(*) FROM instances WHERE service_id = s.id AND status = 'ONLINE') AS online_instance_count,
@@ -88,7 +88,7 @@ func (s *Store) fillServiceInstanceSummary(ctx context.Context, d *model.Service
 	return nil
 }
 
-func (s *Store) ListServices(ctx context.Context, keyword string, page, limit int) ([]model.ServiceDetail, int64, error) {
+func (s *Store) ListServices(ctx context.Context, keyword string, directory *string, page, limit int) ([]model.ServiceDetail, int64, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -103,6 +103,13 @@ func (s *Store) ListServices(ctx context.Context, keyword string, page, limit in
 		like := "%" + kw + "%"
 		countQ = countQ.Where("code LIKE ? OR name LIKE ?", like, like)
 	}
+	if directory != nil {
+		if strings.TrimSpace(*directory) == "" {
+			countQ = countQ.Where("directory_id IS NULL")
+		} else {
+			countQ = countQ.Where("directory_id = ?", strings.TrimSpace(*directory))
+		}
+	}
 	var total int64
 	if err := countQ.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -110,10 +117,22 @@ func (s *Store) ListServices(ctx context.Context, keyword string, page, limit in
 
 	sql := serviceDetailSelect
 	args := []any{}
+	var wheres []string
 	if kw := strings.TrimSpace(keyword); kw != "" {
 		like := "%" + kw + "%"
-		sql += ` WHERE s.code LIKE ? OR s.name LIKE ?`
+		wheres = append(wheres, `(s.code LIKE ? OR s.name LIKE ?)`)
 		args = append(args, like, like)
+	}
+	if directory != nil {
+		if strings.TrimSpace(*directory) == "" {
+			wheres = append(wheres, `s.directory_id IS NULL`)
+		} else {
+			wheres = append(wheres, `s.directory_id = ?`)
+			args = append(args, strings.TrimSpace(*directory))
+		}
+	}
+	if len(wheres) > 0 {
+		sql += ` WHERE ` + strings.Join(wheres, ` AND `)
 	}
 	sql += ` ORDER BY s.created_at DESC LIMIT ? OFFSET ?`
 	args = append(args, limit, (page-1)*limit)
@@ -180,9 +199,11 @@ func (s *Store) fillServiceInstanceCounts(ctx context.Context, list []model.Serv
 }
 
 type ServicePatch struct {
-	Name        *string
-	Description *string
-	Status      *string
+	Name         *string
+	Description  *string
+	Status       *string
+	DirectoryID  *string
+	SetDirectory bool
 }
 
 func (s *Store) PatchService(ctx context.Context, id string, p ServicePatch) (*model.Service, error) {
@@ -199,6 +220,13 @@ func (s *Store) PatchService(ctx context.Context, id string, p ServicePatch) (*m
 	}
 	if p.Status != nil {
 		updates["status"] = *p.Status
+	}
+	if p.SetDirectory {
+		if p.DirectoryID == nil || strings.TrimSpace(*p.DirectoryID) == "" {
+			updates["directory_id"] = nil
+		} else {
+			updates["directory_id"] = strings.TrimSpace(*p.DirectoryID)
+		}
 	}
 	if len(updates) == 0 {
 		return s.GetService(ctx, id)
