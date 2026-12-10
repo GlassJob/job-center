@@ -1,0 +1,17 @@
+meta {
+  name: Get execution stats
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{base_url}}/v1/admin/executions/stats?from=&to=&service_id=&job_id=
+  body: none
+  auth: none
+}
+
+docs {
+  # GET /v1/admin/executions/stats
+  按时间范围聚合执行趋势与状态分布。from / to 必填（RFC3339）；可选 service_id / job_id。
+  返回 days[]（上海自然日分桶）与 by_status。
+}

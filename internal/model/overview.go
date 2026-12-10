@@ -15,12 +15,14 @@ type Overview struct {
 	UnhealthyInstances  []OverviewUnhealthyInstance `json:"unhealthy_instances"`
 }
 
-// OverviewExecutionDay 一个 UTC 日的执行计数。
+// OverviewExecutionDay 一个 Asia/Shanghai 自然日的执行计数。
 type OverviewExecutionDay struct {
-	Date    string `json:"date"`
-	Total   int64  `json:"total"`
-	Success int64  `json:"success"`
-	Failed  int64  `json:"failed"`
+	Date     string `json:"date"`
+	Total    int64  `json:"total"`
+	Success  int64  `json:"success"`
+	Failed   int64  `json:"failed"`
+	Canceled int64  `json:"canceled"`
+	Running  int64  `json:"running"`
 }
 
 // OverviewUnhealthyInstance 非在线执行器摘要。

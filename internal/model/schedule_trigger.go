@@ -43,9 +43,10 @@ type ScheduleTriggerView struct {
 	Status       string     `json:"status"`
 	ClaimedBy    string     `json:"claimed_by,omitempty"`
 	ClaimedAt    *time.Time `json:"claimed_at,omitempty"`
-	ClaimUntil   *time.Time `json:"claim_until,omitempty"`
-	ExecutionID  *string    `json:"execution_id,omitempty"`
-	SkipReason   string     `json:"skip_reason,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	ClaimUntil        *time.Time `json:"claim_until,omitempty"`
+	ExecutionID       *string    `json:"execution_id,omitempty"`
+	ExecutionStatus   string     `json:"execution_status,omitempty"`
+	SkipReason        string     `json:"skip_reason,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
 }

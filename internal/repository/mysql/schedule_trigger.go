@@ -35,36 +35,38 @@ type ListTriggersFilter struct {
 // TriggerListRow JOIN 后的触点行。
 type TriggerListRow struct {
 	model.ScheduleTrigger
-	ScheduleCode string `gorm:"column:schedule_code"`
-	ScheduleName string `gorm:"column:schedule_name"`
-	JobCode      string `gorm:"column:job_code"`
-	JobName      string `gorm:"column:job_name"`
-	ServiceID    string `gorm:"column:service_id"`
-	ServiceCode  string `gorm:"column:service_code"`
-	ServiceName  string `gorm:"column:service_name"`
+	ScheduleCode    string `gorm:"column:schedule_code"`
+	ScheduleName    string `gorm:"column:schedule_name"`
+	JobCode         string `gorm:"column:job_code"`
+	JobName         string `gorm:"column:job_name"`
+	ServiceID       string `gorm:"column:service_id"`
+	ServiceCode     string `gorm:"column:service_code"`
+	ServiceName     string `gorm:"column:service_name"`
+	ExecutionStatus string `gorm:"column:execution_status"`
 }
 
 func (r TriggerListRow) View() model.ScheduleTriggerView {
 	return model.ScheduleTriggerView{
-		ID:           r.ID,
-		ScheduleID:   r.ScheduleID,
-		ScheduleCode: r.ScheduleCode,
-		ScheduleName: r.ScheduleName,
-		JobID:        r.JobID,
-		JobCode:      r.JobCode,
-		JobName:      r.JobName,
-		ServiceID:    r.ServiceID,
-		ServiceCode:  r.ServiceCode,
-		ServiceName:  r.ServiceName,
-		FireAt:       r.FireAt,
-		Status:       r.Status,
-		ClaimedBy:    r.ClaimedBy,
-		ClaimedAt:    r.ClaimedAt,
-		ClaimUntil:   r.ClaimUntil,
-		ExecutionID:  r.ExecutionID,
-		SkipReason:   r.SkipReason,
-		CreatedAt:    r.CreatedAt,
-		UpdatedAt:    r.UpdatedAt,
+		ID:              r.ID,
+		ScheduleID:      r.ScheduleID,
+		ScheduleCode:    r.ScheduleCode,
+		ScheduleName:    r.ScheduleName,
+		JobID:           r.JobID,
+		JobCode:         r.JobCode,
+		JobName:         r.JobName,
+		ServiceID:       r.ServiceID,
+		ServiceCode:     r.ServiceCode,
+		ServiceName:     r.ServiceName,
+		FireAt:          r.FireAt,
+		Status:          r.Status,
+		ClaimedBy:       r.ClaimedBy,
+		ClaimedAt:       r.ClaimedAt,
+		ClaimUntil:      r.ClaimUntil,
+		ExecutionID:     r.ExecutionID,
+		ExecutionStatus: r.ExecutionStatus,
+		SkipReason:      r.SkipReason,
+		CreatedAt:       r.CreatedAt,
+		UpdatedAt:       r.UpdatedAt,
 	}
 }
 
@@ -72,7 +74,8 @@ func (s *Store) listTriggersQuery(ctx context.Context, f ListTriggersFilter) *go
 	q := s.db.WithContext(ctx).Table("schedule_triggers AS t").
 		Joins("LEFT JOIN schedules AS sch ON sch.id = t.schedule_id").
 		Joins("LEFT JOIN jobs AS j ON j.id = t.job_id").
-		Joins("LEFT JOIN services AS svc ON svc.id = j.service_id")
+		Joins("LEFT JOIN services AS svc ON svc.id = j.service_id").
+		Joins("LEFT JOIN executions AS e ON e.id = t.execution_id")
 	if id := strings.TrimSpace(f.ScheduleID); id != "" {
 		q = q.Where("t.schedule_id = ?", id)
 	}
@@ -114,7 +117,8 @@ func (s *Store) ListTriggers(ctx context.Context, f ListTriggersFilter) ([]Trigg
 			COALESCE(sch.code,'') AS schedule_code, COALESCE(sch.name,'') AS schedule_name,
 			COALESCE(j.code,'') AS job_code, COALESCE(j.name,'') AS job_name,
 			COALESCE(j.service_id,'') AS service_id,
-			COALESCE(svc.code,'') AS service_code, COALESCE(svc.name,'') AS service_name`).
+			COALESCE(svc.code,'') AS service_code, COALESCE(svc.name,'') AS service_name,
+			COALESCE(e.status,'') AS execution_status`).
 		Order("t.fire_at ASC, t.id ASC").
 		Limit(f.Limit).Offset((f.Page - 1) * f.Limit).
 		Scan(&list).Error
@@ -329,4 +333,122 @@ func (s *Store) CancelAllOpenTriggers(ctx context.Context, scheduleID, reason st
 			"skip_reason": reason,
 		})
 	return res.RowsAffected, res.Error
+}
+
+// TriggerDayAgg 按上海自然日分桶的触点统计。
+type TriggerDayAgg struct {
+	Date      string
+	Total     int64
+	Pending   int64
+	Claimed   int64
+	Fired     int64
+	Skipped   int64
+	Cancelled int64
+}
+
+// TriggerStats 触点聚合统计。
+type TriggerStats struct {
+	Days     []TriggerDayAgg
+	ByStatus map[string]int64
+}
+
+func (s *Store) GetTriggerStats(ctx context.Context, from, to time.Time, serviceID, jobID, scheduleID string) (*TriggerStats, error) {
+	start, end := OverviewRange(&from, &to)
+	loc := shanghaiLocation()
+
+	type dayAgg struct {
+		Day       string `gorm:"column:day"`
+		Total     int64  `gorm:"column:total"`
+		Pending   int64  `gorm:"column:pending"`
+		Claimed   int64  `gorm:"column:claimed"`
+		Fired     int64  `gorm:"column:fired"`
+		Skipped   int64  `gorm:"column:skipped"`
+		Cancelled int64  `gorm:"column:cancelled"`
+	}
+	q := `
+		SELECT DATE_FORMAT(DATE_ADD(t.fire_at, INTERVAL 8 HOUR), '%Y-%m-%d') AS day,
+			COUNT(*) AS total,
+			CAST(COALESCE(SUM(t.status = ?), 0) AS SIGNED) AS pending,
+			CAST(COALESCE(SUM(t.status = ?), 0) AS SIGNED) AS claimed,
+			CAST(COALESCE(SUM(t.status = ?), 0) AS SIGNED) AS fired,
+			CAST(COALESCE(SUM(t.status = ?), 0) AS SIGNED) AS skipped,
+			CAST(COALESCE(SUM(t.status = ?), 0) AS SIGNED) AS cancelled
+		FROM schedule_triggers AS t
+		LEFT JOIN jobs AS j ON j.id = t.job_id
+		WHERE t.fire_at >= ? AND t.fire_at < ?`
+	args := []any{
+		model.TriggerPending,
+		model.TriggerClaimed,
+		model.TriggerFired,
+		model.TriggerSkipped,
+		model.TriggerCancelled,
+		start, end,
+	}
+	if id := strings.TrimSpace(scheduleID); id != "" {
+		q += ` AND t.schedule_id = ?`
+		args = append(args, id)
+	}
+	if id := strings.TrimSpace(jobID); id != "" {
+		q += ` AND t.job_id = ?`
+		args = append(args, id)
+	}
+	if id := strings.TrimSpace(serviceID); id != "" {
+		q += ` AND j.service_id = ?`
+		args = append(args, id)
+	}
+	q += ` GROUP BY DATE_FORMAT(DATE_ADD(t.fire_at, INTERVAL 8 HOUR), '%Y-%m-%d')`
+
+	var aggs []dayAgg
+	if err := s.db.WithContext(ctx).Raw(q, args...).Scan(&aggs).Error; err != nil {
+		return nil, err
+	}
+	byDay := map[string]dayAgg{}
+	for _, row := range aggs {
+		byDay[row.Day] = row
+	}
+
+	startLocal := start.In(loc)
+	endLocal := end.In(loc)
+	dayCursor := time.Date(startLocal.Year(), startLocal.Month(), startLocal.Day(), 0, 0, 0, 0, loc)
+	lastDay := time.Date(endLocal.Year(), endLocal.Month(), endLocal.Day(), 0, 0, 0, 0, loc)
+	if !endLocal.After(lastDay) && endLocal.Equal(lastDay) {
+		lastDay = lastDay.AddDate(0, 0, -1)
+	}
+	days := make([]TriggerDayAgg, 0, int(lastDay.Sub(dayCursor).Hours()/24)+1)
+	for !dayCursor.After(lastDay) {
+		key := dayCursor.Format("2006-01-02")
+		row := byDay[key]
+		days = append(days, TriggerDayAgg{
+			Date: key, Total: row.Total, Pending: row.Pending, Claimed: row.Claimed,
+			Fired: row.Fired, Skipped: row.Skipped, Cancelled: row.Cancelled,
+		})
+		dayCursor = dayCursor.AddDate(0, 0, 1)
+	}
+
+	statusQ := s.db.WithContext(ctx).Table("schedule_triggers AS t").
+		Select("t.status AS status, COUNT(*) AS cnt").
+		Joins("LEFT JOIN jobs AS j ON j.id = t.job_id").
+		Where("t.fire_at >= ? AND t.fire_at < ?", start, end)
+	if id := strings.TrimSpace(scheduleID); id != "" {
+		statusQ = statusQ.Where("t.schedule_id = ?", id)
+	}
+	if id := strings.TrimSpace(jobID); id != "" {
+		statusQ = statusQ.Where("t.job_id = ?", id)
+	}
+	if id := strings.TrimSpace(serviceID); id != "" {
+		statusQ = statusQ.Where("j.service_id = ?", id)
+	}
+	type statusCount struct {
+		Status string `gorm:"column:status"`
+		Cnt    int64  `gorm:"column:cnt"`
+	}
+	var rows []statusCount
+	if err := statusQ.Group("t.status").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	byStatus := map[string]int64{}
+	for _, r := range rows {
+		byStatus[r.Status] = r.Cnt
+	}
+	return &TriggerStats{Days: days, ByStatus: byStatus}, nil
 }

@@ -138,9 +138,9 @@ func (s *Store) listExecutionsQuery(ctx context.Context, f ListExecutionsFilter)
 		q = q.Where("e.created_at < ?", *f.CreatedTo)
 	}
 	if kw := strings.TrimSpace(f.Keyword); kw != "" {
-		like := "%" + kw + "%"
+		like := likePat(kw)
 		q = q.Where(
-			"e.id LIKE ? OR e.job_code LIKE ? OR COALESCE(j.code,'') LIKE ? OR COALESCE(j.name,'') LIKE ? OR COALESCE(s.code,'') LIKE ? OR COALESCE(s.name,'') LIKE ?",
+			asUTF8("e.id")+" LIKE ? OR "+asUTF8("e.job_code")+" LIKE ? OR "+asUTF8("COALESCE(j.code,'')")+" LIKE ? OR COALESCE(j.name,'') LIKE ? OR "+asUTF8("COALESCE(s.code,'')")+" LIKE ? OR COALESCE(s.name,'') LIKE ?",
 			like, like, like, like, like, like,
 		)
 	}

@@ -362,6 +362,58 @@ func validExecutionStatus(st string) bool {
 	}
 }
 
+// Stats 按时间范围聚合执行趋势与状态分布。
+func (s *Executions) Stats(ctx context.Context, fromRaw, toRaw, serviceID, jobID string) (*model.ExecutionStatsView, error) {
+	from, err := parseOptionalTime("from", fromRaw)
+	if err != nil {
+		return nil, err
+	}
+	to, err := parseOptionalTime("to", toRaw)
+	if err != nil {
+		return nil, err
+	}
+	if from == nil || to == nil {
+		return nil, Invalidf("from 与 to 必填")
+	}
+	if !from.Before(*to) {
+		return nil, Invalidf("开始时间必须早于结束时间")
+	}
+	sid := strings.TrimSpace(serviceID)
+	jid := strings.TrimSpace(jobID)
+	if sid != "" {
+		if _, err := s.store.GetService(ctx, sid); errors.Is(err, mysql.ErrNotFound) {
+			return nil, NotFoundf("服务")
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if jid != "" {
+		if _, err := s.store.GetJobByID(ctx, jid); errors.Is(err, mysql.ErrNotFound) {
+			return nil, NotFoundf("任务")
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	raw, err := s.store.GetExecutionStats(ctx, *from, *to, sid, jid)
+	if err != nil {
+		return nil, err
+	}
+	out := &model.ExecutionStatsView{
+		Days:     make([]model.ExecutionStatsDay, 0, len(raw.Days)),
+		ByStatus: raw.ByStatus,
+	}
+	if out.ByStatus == nil {
+		out.ByStatus = map[string]int64{}
+	}
+	for _, d := range raw.Days {
+		out.Days = append(out.Days, model.ExecutionStatsDay{
+			Date: d.Date, Total: d.Total, Success: d.Success, Failed: d.Failed,
+			Canceled: d.Canceled, Running: d.Running,
+		})
+	}
+	return out, nil
+}
+
 // List Admin 执行列表（全局或按服务/任务过滤）。
 func (s *Executions) List(ctx context.Context, keyword, serviceID, jobID, status, instanceID, createdFrom, createdTo string, page, limit int) ([]model.ExecutionView, int64, error) {
 	status = strings.TrimSpace(status)

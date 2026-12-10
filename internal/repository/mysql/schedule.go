@@ -99,8 +99,8 @@ func (s *Store) ListSchedules(ctx context.Context, jobID, keyword string, enable
 	}
 	q := s.db.WithContext(ctx).Model(&model.Schedule{}).Where("job_id = ?", jobID)
 	if kw := strings.TrimSpace(keyword); kw != "" {
-		like := "%" + kw + "%"
-		q = q.Where("id LIKE ? OR code LIKE ? OR name LIKE ?", like, like, like)
+		like := likePat(kw)
+		q = q.Where(asUTF8("id")+" LIKE ? OR "+asUTF8("code")+" LIKE ? OR name LIKE ?", like, like, like)
 	}
 	if enabled != nil {
 		q = q.Where("enabled = ?", *enabled)

@@ -69,8 +69,8 @@ func (s *Store) ListClients(ctx context.Context, keyword, status string, page, l
 	}
 	q := s.db.WithContext(ctx).Model(&model.Client{})
 	if kw := strings.TrimSpace(keyword); kw != "" {
-		like := "%" + kw + "%"
-		q = q.Where("name LIKE ? OR id LIKE ?", like, like)
+		like := likePat(kw)
+		q = q.Where("name LIKE ? OR "+asUTF8("id")+" LIKE ?", like, like)
 	}
 	if st := strings.TrimSpace(status); st != "" {
 		q = q.Where("status = ?", st)

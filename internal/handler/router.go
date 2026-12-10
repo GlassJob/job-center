@@ -82,8 +82,10 @@ func NewRouter(d Deps) *App {
 		adminAPI.GET("/overview", middleware.Auth(authCfg, "job.service.view"), ovH.Get)
 		adminAPI.GET("/scheduler", middleware.Auth(authCfg, "job.schedule.view"), schStatusH.Get)
 		adminAPI.POST("/scheduler/regenerate", middleware.Auth(authCfg, "job.schedule.manage"), schStatusH.RegenerateAll)
+		adminAPI.GET("/triggers/stats", middleware.Auth(authCfg, "job.schedule.view"), schH.TriggerStats)
 		adminAPI.GET("/triggers", middleware.Auth(authCfg, "job.schedule.view"), schH.ListTriggers)
 		adminAPI.GET("/jobs", middleware.Auth(authCfg, "job.job.view"), jobH.ListGlobal)
+		adminAPI.GET("/executions/stats", middleware.Auth(authCfg, "job.job.view"), exH.Stats)
 		adminAPI.GET("/executions", middleware.Auth(authCfg, "job.job.view"), exH.List)
 		adminAPI.GET("/instances", middleware.Auth(authCfg, "job.instance.view"), instH.ListGlobal)
 

@@ -84,9 +84,9 @@ func (s *Store) ListJobs(ctx context.Context, serviceID, keyword, status string,
 		countQ = countQ.Where("j.service_id = ?", sid)
 	}
 	if kw := strings.TrimSpace(keyword); kw != "" {
-		like := "%" + kw + "%"
+		like := likePat(kw)
 		countQ = countQ.Where(
-			"j.id LIKE ? OR j.code LIKE ? OR j.name LIKE ? OR j.handler LIKE ? OR EXISTS (SELECT 1 FROM services s WHERE s.id = j.service_id AND (s.code LIKE ? OR s.name LIKE ?))",
+			asUTF8("j.id")+" LIKE ? OR "+asUTF8("j.code")+" LIKE ? OR j.name LIKE ? OR "+asUTF8("j.handler")+" LIKE ? OR EXISTS (SELECT 1 FROM services s WHERE s.id = j.service_id AND ("+asUTF8("s.code")+" LIKE ? OR s.name LIKE ?))",
 			like, like, like, like, like, like,
 		)
 	}
@@ -109,9 +109,9 @@ func (s *Store) ListJobs(ctx context.Context, serviceID, keyword, status string,
 		q = q.Where("j.service_id = ?", sid)
 	}
 	if kw := strings.TrimSpace(keyword); kw != "" {
-		like := "%" + kw + "%"
+		like := likePat(kw)
 		q = q.Where(
-			"j.id LIKE ? OR j.code LIKE ? OR j.name LIKE ? OR j.handler LIKE ? OR s.code LIKE ? OR s.name LIKE ?",
+			asUTF8("j.id")+" LIKE ? OR "+asUTF8("j.code")+" LIKE ? OR j.name LIKE ? OR "+asUTF8("j.handler")+" LIKE ? OR "+asUTF8("s.code")+" LIKE ? OR s.name LIKE ?",
 			like, like, like, like, like, like,
 		)
 	}

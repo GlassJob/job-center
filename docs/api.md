@@ -7,7 +7,7 @@
 | Health | `GET /health/live` · `GET /health/ready` | 可用 |
 | Admin HTTP | `/v1/admin/*` | Phase A 可用 |
 | Executor **WS 1.1** | `GET /v1/executor/ws` | **主路径**，见 [protocol-websocket-v1.1.md](./protocol-websocket-v1.1.md) |
-| Admin executions | `GET /executions` · `GET|POST .../jobs/:id/executions` · `GET .../logs` · `POST .../cancel` | 列表 / 触发 / 详情 / 日志 / 取消 |
+| Admin executions | `GET /executions` · `GET /executions/stats` · `GET|POST .../jobs/:id/executions` · `GET .../logs` · `POST .../cancel` | 列表 / 统计 / 触发 / 详情 / 日志 / 取消 |
 | Admin overview / jobs / instances | `GET /overview` · `GET /jobs` · `GET /instances` | 概览 · 全局任务 · 全局实例 |
 | Go SDK | 仓库根目录 `job-executor-go/` | 协议 1.1 + cancel |
 
@@ -120,13 +120,15 @@ List query：`page` / `limit` / `status`（`ONLINE`\|`OFFLINE`\|`DRAINING`\|`SUS
 | GET | `/v1/admin/scheduler` | `job.schedule.view` |
 | POST | `/v1/admin/scheduler/regenerate` | `job.schedule.manage` |
 | GET | `/v1/admin/triggers` | `job.schedule.view` |
+| GET | `/v1/admin/triggers/stats` | `job.schedule.view` |
 | GET | `/v1/admin/services` | `job.service.view` |
 
 - `GET /jobs` query：`keyword` / `service_id` / `status` / `enabled` / `directory_id` / `page` / `limit`。列表项在 `JobView` 上含 `service_code`/`service_name`、`directory_id`/`directory_path`、`data_scope`、`compensation`、`default_timeout_seconds`、`supports_cancel`、`schedules[]` 摘要（含 `timeout_seconds` / `max_retries` / `misfire_policy` / `concurrency_policy`）、`last_execution_id/status/at`。未声明时 `data_scope` 与 `compensation` 为空字符串。
-- `GET /overview`：`service_count` / `job_count` / `enabled_job_count` / `instance_counts` / `execution_today` / `upcoming[]` / `recent_failed[]`。
+- `GET /overview` query：`from` / `to`（RFC3339，含时分秒；缺省近 7×24h，最长 90 天）。返回 `service_count` / `job_count` / `enabled_job_count` / `instance_counts` / `execution_today`（上海时区「今天」，与筛选范围独立）/ `execution_days[]`（Asia/Shanghai 自然日分桶，补齐空日，含 `total`/`success`/`failed`/`canceled`/`running`）/ `upcoming[]` / `recent_failed[]` / `unhealthy_instances[]`。
 - `GET /scheduler`：三循环工作状态 `claim` / `generate` / `queued`（`phase`：`IDLE`\|`RUNNING`\|`SLEEPING`\|`DISABLED`\|`STOPPED`，含 `detail` / 最近起止时间）。当前无 Prometheus metrics。
 - `POST /scheduler/regenerate`：全平台 enabled+cron 排班**先删再插**（同步），返回 `total` / `succeeded` / `failed` / `errors[]`。
 - `GET /triggers` query：`schedule_id` / `job_id` / `service_id` / `status` / `fire_from` / `fire_to` / `page` / `limit`。默认按 `fire_at ASC`；列表项含 schedule/job/service 摘要。
+- `GET /triggers/stats` query：`from` / `to`（必填，对应 `fire_at`，RFC3339）/ 可选 `service_id` / `job_id` / `schedule_id`；最长 90 天。返回 `days[]`（上海自然日分桶：`date`/`total`/`pending`/`claimed`/`fired`/`skipped`/`cancelled`）与 `by_status`。
 - `GET /services` 每条直接带 `job_count` / `instance_count` / `online_instance_count` / `credential_count`（与详情一致）。
 
 ---
@@ -150,6 +152,7 @@ List query：`page` / `limit` / `status`（`ONLINE`\|`OFFLINE`\|`DRAINING`\|`SUS
 | 方法 | 路径 | 权限 |
 |------|------|------|
 | GET | `/v1/admin/executions` | `job.job.view` |
+| GET | `/v1/admin/executions/stats` | `job.job.view` |
 | GET | `/v1/admin/services/:serviceId/jobs/:jobId/executions` | `job.job.view` |
 | POST | `/v1/admin/services/:serviceId/jobs/:jobId/executions` | `job.job.manage` |
 | GET | `/v1/admin/services/:serviceId/jobs/:jobId/executions/:executionId` | `job.job.view` |
@@ -157,6 +160,7 @@ List query：`page` / `limit` / `status`（`ONLINE`\|`OFFLINE`\|`DRAINING`\|`SUS
 | POST | `/v1/admin/services/:serviceId/jobs/:jobId/executions/:executionId/cancel` | `job.job.manage` |
 
 执行列表 query：`keyword` / `service_id` / `job_id` / `status` / `instance_id` / `created_from` / `created_to` / `page` / `limit`。  
+`GET /executions/stats` query：`from` / `to`（必填，RFC3339）/ 可选 `service_id` / `job_id`；最长 90 天。返回 `days[]`（上海自然日分桶：`date`/`total`/`success`/`failed`/`canceled`/`running`）与 `by_status`（`STATUS -> count`）。  
 列表项在 `ExecutionView` 上含 `job_name` / `service_code` / `service_name`（列表省略大体量 `params`/`result`）。  
 日志 query：`after`（sequence 游标）/ `limit` / `attempt_id`；Executor `task.log` 写入 `execution_logs`。  
 执行详情中的 `attempt` 含日志统计：物理列 `log_{info,warn,error}_{collected,dropped}`；虚拟列 `log_warn_count` / `log_error_count`（= collected + dropped）。也含这次尝试的游标：`state_before` / `state_version` 是派发时的 `job_states.default`，`state_after` 是本次 checkpoint 或 `next_state` 写回的值。列表省略这两段 JSON。

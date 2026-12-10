@@ -113,9 +113,9 @@ func (s *Store) ListInstances(ctx context.Context, serviceID, keyword, status st
 		countQ = countQ.Where("i.service_id = ?", sid)
 	}
 	if kw := strings.TrimSpace(keyword); kw != "" {
-		like := "%" + kw + "%"
+		like := likePat(kw)
 		countQ = countQ.Where(
-			"i.id LIKE ? OR i.instance_key LIKE ? OR i.hostname LIKE ? OR i.ip_address LIKE ? OR EXISTS (SELECT 1 FROM services s WHERE s.id = i.service_id AND (s.code LIKE ? OR s.name LIKE ?))",
+			asUTF8("i.id")+" LIKE ? OR "+asUTF8("i.instance_key")+" LIKE ? OR i.hostname LIKE ? OR "+asUTF8("i.ip_address")+" LIKE ? OR EXISTS (SELECT 1 FROM services s WHERE s.id = i.service_id AND ("+asUTF8("s.code")+" LIKE ? OR s.name LIKE ?))",
 			like, like, like, like, like, like,
 		)
 	}
@@ -134,9 +134,9 @@ func (s *Store) ListInstances(ctx context.Context, serviceID, keyword, status st
 		q = q.Where("i.service_id = ?", sid)
 	}
 	if kw := strings.TrimSpace(keyword); kw != "" {
-		like := "%" + kw + "%"
+		like := likePat(kw)
 		q = q.Where(
-			"i.id LIKE ? OR i.instance_key LIKE ? OR i.hostname LIKE ? OR i.ip_address LIKE ? OR s.code LIKE ? OR s.name LIKE ?",
+			asUTF8("i.id")+" LIKE ? OR "+asUTF8("i.instance_key")+" LIKE ? OR i.hostname LIKE ? OR "+asUTF8("i.ip_address")+" LIKE ? OR "+asUTF8("s.code")+" LIKE ? OR s.name LIKE ?",
 			like, like, like, like, like, like,
 		)
 	}

@@ -5,12 +5,13 @@ meta {
 }
 
 get {
-  url: {{base_url}}/v1/admin/overview
+  url: {{base_url}}/v1/admin/overview?from=&to=
   body: none
   auth: none
 }
 
 docs {
   # GET /v1/admin/overview
-  服务/任务计数、实例状态分布、今日执行统计、upcoming、recent_failed。
+  服务/任务计数、实例状态分布、今日执行统计、execution_days（上海自然日）、upcoming、recent_failed。
+  Query：from / to（RFC3339，含时分秒；缺省近 7×24h，最长 90 天）。
 }

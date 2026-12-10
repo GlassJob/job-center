@@ -117,8 +117,8 @@ func (s *Store) ListJobStates(ctx context.Context, jobID, keyword string, page, 
 	}
 	q := s.db.WithContext(ctx).Model(&model.JobState{}).Where("job_id = ?", jobID)
 	if kw := strings.TrimSpace(keyword); kw != "" {
-		like := "%" + kw + "%"
-		q = q.Where("id LIKE ? OR `key` LIKE ?", like, like)
+		like := likePat(kw)
+		q = q.Where(asUTF8("id")+" LIKE ? OR "+asUTF8("`key`")+" LIKE ?", like, like)
 	}
 	var total int64
 	if err := q.Count(&total).Error; err != nil {

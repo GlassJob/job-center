@@ -54,8 +54,8 @@ func (s *Store) ListCredentials(ctx context.Context, serviceID, keyword, status 
 	}
 	q := s.db.WithContext(ctx).Model(&model.Credential{}).Where("service_id = ?", serviceID)
 	if kw := strings.TrimSpace(keyword); kw != "" {
-		like := "%" + kw + "%"
-		q = q.Where("id LIKE ? OR name LIKE ?", like, like)
+		like := likePat(kw)
+		q = q.Where(asUTF8("id")+" LIKE ? OR name LIKE ?", like, like)
 	}
 	if st := strings.TrimSpace(status); st != "" {
 		q = q.Where("status = ?", st)

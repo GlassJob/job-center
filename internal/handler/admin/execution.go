@@ -18,6 +18,29 @@ type ExecutionHandler struct {
 	Store      *mysql.Store
 }
 
+func (h *ExecutionHandler) Stats(c *gin.Context) {
+	v, err := h.Executions.Stats(
+		c.Request.Context(),
+		c.Query("from"),
+		c.Query("to"),
+		c.Query("service_id"),
+		c.Query("job_id"),
+	)
+	if errors.Is(err, service.ErrNotFound) {
+		response.Fail(c, http.StatusNotFound, 40400, err.Error())
+		return
+	}
+	if errors.Is(err, service.ErrInvalidInput) {
+		response.Fail(c, http.StatusBadRequest, 40000, err.Error())
+		return
+	}
+	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, 50000, "查询执行统计失败")
+		return
+	}
+	response.OK(c, v)
+}
+
 func (h *ExecutionHandler) List(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))

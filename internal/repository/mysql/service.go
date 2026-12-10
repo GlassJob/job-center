@@ -100,8 +100,8 @@ func (s *Store) ListServices(ctx context.Context, keyword string, directory *str
 	}
 	countQ := s.db.WithContext(ctx).Model(&model.Service{})
 	if kw := strings.TrimSpace(keyword); kw != "" {
-		like := "%" + kw + "%"
-		countQ = countQ.Where("code LIKE ? OR name LIKE ?", like, like)
+		like := likePat(kw)
+		countQ = countQ.Where(asUTF8("code")+" LIKE ? OR name LIKE ?", like, like)
 	}
 	if directory != nil {
 		if strings.TrimSpace(*directory) == "" {
@@ -119,8 +119,8 @@ func (s *Store) ListServices(ctx context.Context, keyword string, directory *str
 	args := []any{}
 	var wheres []string
 	if kw := strings.TrimSpace(keyword); kw != "" {
-		like := "%" + kw + "%"
-		wheres = append(wheres, `(s.code LIKE ? OR s.name LIKE ?)`)
+		like := likePat(kw)
+		wheres = append(wheres, `(`+asUTF8("s.code")+` LIKE ? OR s.name LIKE ?)`)
 		args = append(args, like, like)
 	}
 	if directory != nil {

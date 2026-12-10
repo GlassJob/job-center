@@ -7,7 +7,38 @@ import (
 	"github.com/GlassJob/job-center/internal/model"
 )
 
-func (s *Store) GetOverview(ctx context.Context) (*model.Overview, error) {
+const overviewTZ = "Asia/Shanghai"
+const overviewMaxRange = 90 * 24 * time.Hour
+
+func shanghaiLocation() *time.Location {
+	loc, err := time.LoadLocation(overviewTZ)
+	if err != nil {
+		return time.FixedZone("CST", 8*3600)
+	}
+	return loc
+}
+
+// OverviewRange 规范化 from/to；缺省近 7×24h，最长 90 天。
+func OverviewRange(from, to *time.Time) (time.Time, time.Time) {
+	now := time.Now().UTC()
+	end := now
+	start := now.Add(-7 * 24 * time.Hour)
+	if to != nil && !to.IsZero() {
+		end = to.UTC()
+	}
+	if from != nil && !from.IsZero() {
+		start = from.UTC()
+	}
+	if !end.After(start) {
+		end = start.Add(time.Hour)
+	}
+	if end.Sub(start) > overviewMaxRange {
+		start = end.Add(-overviewMaxRange)
+	}
+	return start, end
+}
+
+func (s *Store) GetOverview(ctx context.Context, from, to *time.Time) (*model.Overview, error) {
 	out := &model.Overview{
 		Upcoming:           []model.OverviewUpcomingItem{},
 		RecentFailed:       []model.OverviewFailedItem{},
@@ -49,9 +80,12 @@ func (s *Store) GetOverview(ctx context.Context) (*model.Overview, error) {
 		}
 	}
 
-	now := time.Now().UTC()
-	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	dayEnd := dayStart.Add(24 * time.Hour)
+	loc := shanghaiLocation()
+	nowLocal := time.Now().In(loc)
+	dayStartLocal := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, loc)
+	dayEndLocal := dayStartLocal.Add(24 * time.Hour)
+	dayStart := dayStartLocal.UTC()
+	dayEnd := dayEndLocal.UTC()
 
 	if err := db.Model(&model.Execution{}).
 		Where("created_at >= ? AND created_at < ?", dayStart, dayEnd).
@@ -114,36 +148,16 @@ func (s *Store) GetOverview(ctx context.Context) (*model.Overview, error) {
 		out.RecentFailed = []model.OverviewFailedItem{}
 	}
 
-	windowStart := dayStart.AddDate(0, 0, -6)
-	type dayAgg struct {
-		Day     string `gorm:"column:day"`
-		Total   int64  `gorm:"column:total"`
-		Success int64  `gorm:"column:success"`
-		Failed  int64  `gorm:"column:failed"`
-	}
-	var aggs []dayAgg
-	if err := db.Raw(`
-		SELECT DATE_FORMAT(created_at, '%Y-%m-%d') AS day,
-			COUNT(*) AS total,
-			CAST(COALESCE(SUM(status = ?), 0) AS SIGNED) AS success,
-			CAST(COALESCE(SUM(status IN (?, ?)), 0) AS SIGNED) AS failed
-		FROM executions
-		WHERE created_at >= ? AND created_at < ?
-		GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')`,
-		model.ExecStatusSucceeded, model.ExecStatusFailed, model.ExecStatusTimedOut, windowStart, dayEnd,
-	).Scan(&aggs).Error; err != nil {
+	rangeStart, rangeEnd := OverviewRange(from, to)
+	days, err := s.aggregateExecutionDays(ctx, rangeStart, rangeEnd, "", "")
+	if err != nil {
 		return nil, err
 	}
-	byDay := map[string]dayAgg{}
-	for _, row := range aggs {
-		byDay[row.Day] = row
-	}
-	out.ExecutionDays = make([]model.OverviewExecutionDay, 0, 7)
-	for i := 0; i < 7; i++ {
-		day := windowStart.AddDate(0, 0, i).Format("2006-01-02")
-		row := byDay[day]
+	out.ExecutionDays = make([]model.OverviewExecutionDay, 0, len(days))
+	for _, d := range days {
 		out.ExecutionDays = append(out.ExecutionDays, model.OverviewExecutionDay{
-			Date: day, Total: row.Total, Success: row.Success, Failed: row.Failed,
+			Date: d.Date, Total: d.Total, Success: d.Success, Failed: d.Failed,
+			Canceled: d.Canceled, Running: d.Running,
 		})
 	}
 
@@ -161,4 +175,117 @@ func (s *Store) GetOverview(ctx context.Context) (*model.Overview, error) {
 		out.UnhealthyInstances = []model.OverviewUnhealthyInstance{}
 	}
 	return out, nil
+}
+
+// ExecutionDayAgg 按上海自然日分桶的执行统计。
+type ExecutionDayAgg struct {
+	Date     string
+	Total    int64
+	Success  int64
+	Failed   int64
+	Canceled int64
+	Running  int64
+}
+
+func (s *Store) aggregateExecutionDays(ctx context.Context, from, to time.Time, serviceID, jobID string) ([]ExecutionDayAgg, error) {
+	loc := shanghaiLocation()
+	type dayAgg struct {
+		Day      string `gorm:"column:day"`
+		Total    int64  `gorm:"column:total"`
+		Success  int64  `gorm:"column:success"`
+		Failed   int64  `gorm:"column:failed"`
+		Canceled int64  `gorm:"column:canceled"`
+		Running  int64  `gorm:"column:running"`
+	}
+	// 中国无夏令时，用 +8 小时对齐 Asia/Shanghai 自然日（避免依赖 mysql 时区表）。
+	q := `
+		SELECT DATE_FORMAT(DATE_ADD(created_at, INTERVAL 8 HOUR), '%Y-%m-%d') AS day,
+			COUNT(*) AS total,
+			CAST(COALESCE(SUM(status = ?), 0) AS SIGNED) AS success,
+			CAST(COALESCE(SUM(status IN (?, ?)), 0) AS SIGNED) AS failed,
+			CAST(COALESCE(SUM(status = ?), 0) AS SIGNED) AS canceled,
+			CAST(COALESCE(SUM(status IN (?, ?, ?, ?, ?)), 0) AS SIGNED) AS running
+		FROM executions
+		WHERE created_at >= ? AND created_at < ?`
+	args := []any{
+		model.ExecStatusSucceeded,
+		model.ExecStatusFailed, model.ExecStatusTimedOut,
+		model.ExecStatusCancelled,
+		model.ExecStatusPending, model.ExecStatusQueued, model.ExecStatusDispatching, model.ExecStatusRunning, model.ExecStatusRetryWait,
+		from, to,
+	}
+	if serviceID != "" {
+		q += ` AND service_id = ?`
+		args = append(args, serviceID)
+	}
+	if jobID != "" {
+		q += ` AND job_id = ?`
+		args = append(args, jobID)
+	}
+	q += ` GROUP BY DATE_FORMAT(DATE_ADD(created_at, INTERVAL 8 HOUR), '%Y-%m-%d')`
+
+	var aggs []dayAgg
+	if err := s.db.WithContext(ctx).Raw(q, args...).Scan(&aggs).Error; err != nil {
+		return nil, err
+	}
+	byDay := map[string]dayAgg{}
+	for _, row := range aggs {
+		byDay[row.Day] = row
+	}
+
+	startLocal := from.In(loc)
+	endLocal := to.In(loc)
+	dayCursor := time.Date(startLocal.Year(), startLocal.Month(), startLocal.Day(), 0, 0, 0, 0, loc)
+	lastDay := time.Date(endLocal.Year(), endLocal.Month(), endLocal.Day(), 0, 0, 0, 0, loc)
+	// to 为开区间语义时，若正好落在日界则上一自然日已是最后一天
+	if !endLocal.After(lastDay) && endLocal.Equal(lastDay) {
+		lastDay = lastDay.AddDate(0, 0, -1)
+	}
+	out := make([]ExecutionDayAgg, 0, int(lastDay.Sub(dayCursor).Hours()/24)+1)
+	for !dayCursor.After(lastDay) {
+		key := dayCursor.Format("2006-01-02")
+		row := byDay[key]
+		out = append(out, ExecutionDayAgg{
+			Date: key, Total: row.Total, Success: row.Success, Failed: row.Failed,
+			Canceled: row.Canceled, Running: row.Running,
+		})
+		dayCursor = dayCursor.AddDate(0, 0, 1)
+	}
+	return out, nil
+}
+
+// ExecutionStats 执行聚合统计。
+type ExecutionStats struct {
+	Days     []ExecutionDayAgg
+	ByStatus map[string]int64
+}
+
+func (s *Store) GetExecutionStats(ctx context.Context, from, to time.Time, serviceID, jobID string) (*ExecutionStats, error) {
+	start, end := OverviewRange(&from, &to)
+	days, err := s.aggregateExecutionDays(ctx, start, end, serviceID, jobID)
+	if err != nil {
+		return nil, err
+	}
+	type statusCount struct {
+		Status string `gorm:"column:status"`
+		Cnt    int64  `gorm:"column:cnt"`
+	}
+	q := s.db.WithContext(ctx).Model(&model.Execution{}).
+		Select("status, COUNT(*) AS cnt").
+		Where("created_at >= ? AND created_at < ?", start, end)
+	if serviceID != "" {
+		q = q.Where("service_id = ?", serviceID)
+	}
+	if jobID != "" {
+		q = q.Where("job_id = ?", jobID)
+	}
+	var rows []statusCount
+	if err := q.Group("status").Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	byStatus := map[string]int64{}
+	for _, r := range rows {
+		byStatus[r.Status] = r.Cnt
+	}
+	return &ExecutionStats{Days: days, ByStatus: byStatus}, nil
 }

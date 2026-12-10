@@ -1,0 +1,17 @@
+meta {
+  name: Get trigger stats
+  type: http
+  seq: 11
+}
+
+get {
+  url: {{base_url}}/v1/admin/triggers/stats?from=&to=&service_id=&job_id=&schedule_id=
+  body: none
+  auth: none
+}
+
+docs {
+  # GET /v1/admin/triggers/stats
+  按 fire_at 时间范围聚合触点趋势与状态分布。from / to 必填（RFC3339）；可选 service_id / job_id / schedule_id。
+  返回 days[]（上海自然日分桶）与 by_status。
+}

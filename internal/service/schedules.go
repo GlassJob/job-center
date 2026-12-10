@@ -617,6 +617,66 @@ func validTriggerStatus(status string) bool {
 	}
 }
 
+// TriggerStats 按 fire_at 时间范围聚合触点趋势与状态分布。
+func (s *Schedules) TriggerStats(ctx context.Context, fromRaw, toRaw, serviceID, jobID, scheduleID string) (*model.TriggerStatsView, error) {
+	from, err := parseOptionalTime("from", fromRaw)
+	if err != nil {
+		return nil, err
+	}
+	to, err := parseOptionalTime("to", toRaw)
+	if err != nil {
+		return nil, err
+	}
+	if from == nil || to == nil {
+		return nil, Invalidf("from 与 to 必填")
+	}
+	if !from.Before(*to) {
+		return nil, Invalidf("开始时间必须早于结束时间")
+	}
+	sid := strings.TrimSpace(serviceID)
+	jid := strings.TrimSpace(jobID)
+	schID := strings.TrimSpace(scheduleID)
+	if sid != "" {
+		if _, err := s.store.GetService(ctx, sid); errors.Is(err, mysql.ErrNotFound) {
+			return nil, NotFoundf("服务")
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if jid != "" {
+		if _, err := s.store.GetJobByID(ctx, jid); errors.Is(err, mysql.ErrNotFound) {
+			return nil, NotFoundf("任务")
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if schID != "" {
+		if _, err := s.store.GetScheduleByID(ctx, schID); errors.Is(err, mysql.ErrNotFound) {
+			return nil, NotFoundf("调度")
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	raw, err := s.store.GetTriggerStats(ctx, *from, *to, sid, jid, schID)
+	if err != nil {
+		return nil, err
+	}
+	out := &model.TriggerStatsView{
+		Days:     make([]model.TriggerStatsDay, 0, len(raw.Days)),
+		ByStatus: raw.ByStatus,
+	}
+	if out.ByStatus == nil {
+		out.ByStatus = map[string]int64{}
+	}
+	for _, d := range raw.Days {
+		out.Days = append(out.Days, model.TriggerStatsDay{
+			Date: d.Date, Total: d.Total, Pending: d.Pending, Claimed: d.Claimed,
+			Fired: d.Fired, Skipped: d.Skipped, Cancelled: d.Cancelled,
+		})
+	}
+	return out, nil
+}
+
 func (s *Schedules) ListTriggers(
 	ctx context.Context,
 	scheduleID, jobID, serviceID, status, fireFrom, fireTo string,
