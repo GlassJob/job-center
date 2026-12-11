@@ -227,6 +227,7 @@ type AttemptView struct {
 	FinishedAt        *time.Time      `json:"finished_at,omitempty"`
 	ProgressPercent   *float64        `json:"progress_percent,omitempty"`
 	ProgressMessage   string          `json:"progress_message,omitempty"`
+	ProgressUpdatedAt *time.Time      `json:"progress_updated_at,omitempty"`
 	CancelState       string          `json:"cancel_state,omitempty"`
 	Result            json.RawMessage `json:"result,omitempty"`
 	StateBefore       json.RawMessage `json:"state_before,omitempty"`
@@ -262,6 +263,7 @@ func (e *Execution) View(a *Attempt) ExecutionView {
 			LeaseExpiresAt: a.LeaseExpiresAt, DispatchedAt: a.DispatchedAt, AckedAt: a.AckedAt,
 			StartedAt: a.StartedAt, FinishedAt: a.FinishedAt,
 			ProgressPercent: a.ProgressPercent, ProgressMessage: a.ProgressMessage,
+			ProgressUpdatedAt: a.ProgressUpdatedAt,
 			CancelState: a.CancelState,
 			Result:      a.Result, StateBefore: a.StateBefore, StateVersion: a.StateVersion, StateAfter: a.StateAfter,
 			ErrorCode: a.ErrorCode, ErrorMessage: a.ErrorMessage,

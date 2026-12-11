@@ -98,6 +98,10 @@ func (h *JobHandler) Create(c *gin.Context) {
 		response.Fail(c, http.StatusConflict, 40900, "任务编码已存在")
 		return
 	}
+	if errors.Is(err, service.ErrForbidden) {
+		response.Fail(c, http.StatusForbidden, 40300, err.Error())
+		return
+	}
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, 50000, "创建任务失败")
 		return

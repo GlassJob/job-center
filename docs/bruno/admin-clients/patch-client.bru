@@ -13,6 +13,7 @@ patch {
 body:json {
   {
     "name": "ci-bot-renamed",
-    "scopes": ["*"]
+    "scopes": ["job.job.view", "job.execution.trigger", "job.execution.cancel"],
+    "clear_allowed_jobs": true
   }
 }

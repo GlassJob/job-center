@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/GlassJob/job-center/internal/model"
+	"github.com/GlassJob/job-center/internal/pkg/clientacl"
 	"github.com/GlassJob/job-center/internal/pkg/idgen"
 	"github.com/GlassJob/job-center/internal/repository/mysql"
 )
@@ -104,7 +105,7 @@ func (s *Jobs) ListGlobal(ctx context.Context, serviceID, keyword, status, enabl
 }
 
 func (s *Jobs) listJobs(ctx context.Context, serviceID, keyword, status string, enabled *bool, directory *string, page, limit int, enrich bool) ([]model.JobView, int64, error) {
-	list, total, err := s.store.ListJobs(ctx, serviceID, keyword, status, enabled, directory, page, limit)
+	list, total, err := s.store.ListJobs(ctx, serviceID, keyword, status, enabled, directory, page, limit, clientacl.FilterFrom(ctx))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -223,6 +224,9 @@ func (s *Jobs) Create(ctx context.Context, serviceID string, in CreateJobInput) 
 	name := strings.TrimSpace(in.Name)
 	if !jobCodeRe.MatchString(code) {
 		return nil, Invalidf("编码")
+	}
+	if !clientacl.JobAllowed(clientacl.AllowedJobsFrom(ctx), serviceID, code) {
+		return nil, Forbiddenf("无权创建该任务编码")
 	}
 	if name == "" || len(name) > 128 {
 		return nil, Invalidf("名称")

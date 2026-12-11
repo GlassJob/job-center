@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/GlassJob/job-center/internal/model"
+	"github.com/GlassJob/job-center/internal/pkg/clientacl"
 	"gorm.io/gorm"
 )
 
@@ -88,7 +89,7 @@ func (s *Store) fillServiceInstanceSummary(ctx context.Context, d *model.Service
 	return nil
 }
 
-func (s *Store) ListServices(ctx context.Context, keyword string, directory *string, page, limit int) ([]model.ServiceDetail, int64, error) {
+func (s *Store) ListServices(ctx context.Context, keyword string, directory *string, page, limit int, acl clientacl.Filter) ([]model.ServiceDetail, int64, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -99,6 +100,7 @@ func (s *Store) ListServices(ctx context.Context, keyword string, directory *str
 		limit = 100
 	}
 	countQ := s.db.WithContext(ctx).Model(&model.Service{})
+	countQ = clientacl.ApplyServiceScope(countQ, "id", acl)
 	if kw := strings.TrimSpace(keyword); kw != "" {
 		like := likePat(kw)
 		countQ = countQ.Where(asUTF8("code")+" LIKE ? OR name LIKE ?", like, like)
@@ -118,6 +120,14 @@ func (s *Store) ListServices(ctx context.Context, keyword string, directory *str
 	sql := serviceDetailSelect
 	args := []any{}
 	var wheres []string
+	if acl.Restricted {
+		if len(acl.ServiceIDs) == 0 {
+			wheres = append(wheres, `1 = 0`)
+		} else {
+			wheres = append(wheres, `s.id IN ?`)
+			args = append(args, acl.ServiceIDs)
+		}
+	}
 	if kw := strings.TrimSpace(keyword); kw != "" {
 		like := likePat(kw)
 		wheres = append(wheres, `(`+asUTF8("s.code")+` LIKE ? OR s.name LIKE ?)`)

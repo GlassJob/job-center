@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/GlassJob/job-center/internal/model"
+	"github.com/GlassJob/job-center/internal/pkg/clientacl"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -30,6 +31,7 @@ type ListTriggersFilter struct {
 	FireTo     *time.Time
 	Page       int
 	Limit      int
+	ACL        clientacl.Filter
 }
 
 // TriggerListRow JOIN 后的触点行。
@@ -85,6 +87,7 @@ func (s *Store) listTriggersQuery(ctx context.Context, f ListTriggersFilter) *go
 	if id := strings.TrimSpace(f.ServiceID); id != "" {
 		q = q.Where("j.service_id = ?", id)
 	}
+	q = clientacl.ApplyJobScope(q, "j.service_id", "j.code", f.ACL)
 	if st := strings.TrimSpace(f.Status); st != "" {
 		q = q.Where("t.status = ?", st)
 	}
@@ -352,7 +355,7 @@ type TriggerStats struct {
 	ByStatus map[string]int64
 }
 
-func (s *Store) GetTriggerStats(ctx context.Context, from, to time.Time, serviceID, jobID, scheduleID string) (*TriggerStats, error) {
+func (s *Store) GetTriggerStats(ctx context.Context, from, to time.Time, serviceID, jobID, scheduleID string, acl clientacl.Filter) (*TriggerStats, error) {
 	start, end := OverviewRange(&from, &to)
 	loc := shanghaiLocation()
 
@@ -396,6 +399,10 @@ func (s *Store) GetTriggerStats(ctx context.Context, from, to time.Time, service
 		q += ` AND j.service_id = ?`
 		args = append(args, id)
 	}
+	if frag, fragArgs := clientacl.JobScopeSQL("j.service_id", "j.code", acl); frag != "" {
+		q += ` AND ` + frag
+		args = append(args, fragArgs...)
+	}
 	q += ` GROUP BY DATE_FORMAT(DATE_ADD(t.fire_at, INTERVAL 8 HOUR), '%Y-%m-%d')`
 
 	var aggs []dayAgg
@@ -438,6 +445,7 @@ func (s *Store) GetTriggerStats(ctx context.Context, from, to time.Time, service
 	if id := strings.TrimSpace(serviceID); id != "" {
 		statusQ = statusQ.Where("j.service_id = ?", id)
 	}
+	statusQ = clientacl.ApplyJobScope(statusQ, "j.service_id", "j.code", acl)
 	type statusCount struct {
 		Status string `gorm:"column:status"`
 		Cnt    int64  `gorm:"column:cnt"`

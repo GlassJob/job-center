@@ -130,7 +130,7 @@ AUTH
 | `default_timezone` | 可选，IANA 名（如 `Asia/Shanghai`），与 `default_cron` 成对。不传则用中心 `scheduler.default_timezone`（缺省 `Asia/Shanghai`）。非法名字记 `INVALID_DEFAULT_TIMEZONE`，该任务按未声明时区处理，不拒绝整次注册 |
 | `timeout_seconds` | 可选，1～604800。不传或 0 表示不超时。负数或超上限记 `INVALID_TIMEOUT`，该实例不参与投票。在线实例一致后写入任务和全部排班；不一致记 `TIMEOUT_INSTANCE_CONFLICT` |
 | `max_concurrency` | 可选，这台进程上该任务的并发上限，不是排班并发策略 |
-| `params_schema` | JSON Schema object，可选 |
+| `params_schema` | JSON Schema object，可选；管理端渲染触发表单、中心校验触发参数。类型、`x-ui`、日期 `valueFormat` 等完整约定见 [`params-schema.md`](./params-schema.md) |
 | `description` | 可选 |
 | `traits.data_scope` | 可选，`full` / `incremental` / `mixed`。增量或混合达成一致后，全部排班禁止并发、最大并发 1，并打开游标 |
 | `traits.compensation` | 可选，`none` / `builtin`。`builtin` 时错过策略为补跑一次、最多重试 3 次；`none` 时跳过、不重试。不使用 `CATCH_UP` |

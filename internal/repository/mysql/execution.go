@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/GlassJob/job-center/internal/model"
+	"github.com/GlassJob/job-center/internal/pkg/clientacl"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -23,6 +24,7 @@ type ListExecutionsFilter struct {
 	CreatedTo   *time.Time
 	Page        int
 	Limit       int
+	ACL         clientacl.Filter
 }
 
 // ExecutionListRow JOIN 后的执行行。
@@ -119,6 +121,7 @@ func (s *Store) listExecutionsQuery(ctx context.Context, f ListExecutionsFilter)
 	if id := strings.TrimSpace(f.ServiceID); id != "" {
 		q = q.Where("e.service_id = ?", id)
 	}
+	q = clientacl.ApplyJobScope(q, "e.service_id", "COALESCE(e.job_code, j.code)", f.ACL)
 	if id := strings.TrimSpace(f.JobID); id != "" {
 		q = q.Where("e.job_id = ?", id)
 	}

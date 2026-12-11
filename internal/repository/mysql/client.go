@@ -89,31 +89,93 @@ type ClientPatch struct {
 	Description *string
 	Status      *string
 	Scopes      *[]string
+	// SetAllowedJobs=true 时写入 AllowedJobs（可为 nil 表示清空为不限制）。
+	SetAllowedJobs bool
+	AllowedJobs    []model.ClientAllowedJob
 }
 
 func (s *Store) PatchClient(ctx context.Context, id string, p ClientPatch) (*model.Client, error) {
-	row := model.Client{}
-	fields := make([]string, 0, 4)
-	if p.Name != nil {
-		row.Name = *p.Name
-		fields = append(fields, "name")
-	}
-	if p.Description != nil {
-		row.Description = *p.Description
-		fields = append(fields, "description")
-	}
-	if p.Status != nil {
-		row.Status = *p.Status
-		fields = append(fields, "status")
-	}
-	if p.Scopes != nil {
-		row.Scopes = *p.Scopes
-		fields = append(fields, "scopes")
-	}
-	if len(fields) == 0 {
+	if p.Name == nil && p.Description == nil && p.Status == nil && p.Scopes == nil && !p.SetAllowedJobs {
 		return s.GetClientByID(ctx, id)
 	}
-	res := s.db.WithContext(ctx).Model(&model.Client{}).Where("id = ?", id).Select(fields).Updates(&row)
+	if p.SetAllowedJobs && p.AllowedJobs != nil {
+		row := model.Client{AllowedJobs: p.AllowedJobs}
+		fields := []string{"allowed_jobs"}
+		if p.Name != nil {
+			row.Name = *p.Name
+			fields = append(fields, "name")
+		}
+		if p.Description != nil {
+			row.Description = *p.Description
+			fields = append(fields, "description")
+		}
+		if p.Status != nil {
+			row.Status = *p.Status
+			fields = append(fields, "status")
+		}
+		if p.Scopes != nil {
+			row.Scopes = *p.Scopes
+			fields = append(fields, "scopes")
+		}
+		res := s.db.WithContext(ctx).Model(&model.Client{}).Where("id = ?", id).Select(fields).Updates(&row)
+		if res.Error != nil {
+			return nil, res.Error
+		}
+		if res.RowsAffected == 0 {
+			if _, err := s.GetClientByID(ctx, id); err != nil {
+				return nil, err
+			}
+		}
+		return s.GetClientByID(ctx, id)
+	}
+
+	if p.Scopes != nil {
+		row := model.Client{Scopes: *p.Scopes}
+		fields := []string{"scopes"}
+		if p.Name != nil {
+			row.Name = *p.Name
+			fields = append(fields, "name")
+		}
+		if p.Description != nil {
+			row.Description = *p.Description
+			fields = append(fields, "description")
+		}
+		if p.Status != nil {
+			row.Status = *p.Status
+			fields = append(fields, "status")
+		}
+		res := s.db.WithContext(ctx).Model(&model.Client{}).Where("id = ?", id).Select(fields).Updates(&row)
+		if res.Error != nil {
+			return nil, res.Error
+		}
+		if p.SetAllowedJobs {
+			if err := s.db.WithContext(ctx).Model(&model.Client{}).Where("id = ?", id).
+				Update("allowed_jobs", nil).Error; err != nil {
+				return nil, err
+			}
+		}
+		if res.RowsAffected == 0 && !p.SetAllowedJobs {
+			if _, err := s.GetClientByID(ctx, id); err != nil {
+				return nil, err
+			}
+		}
+		return s.GetClientByID(ctx, id)
+	}
+
+	updates := map[string]any{}
+	if p.Name != nil {
+		updates["name"] = *p.Name
+	}
+	if p.Description != nil {
+		updates["description"] = *p.Description
+	}
+	if p.Status != nil {
+		updates["status"] = *p.Status
+	}
+	if p.SetAllowedJobs {
+		updates["allowed_jobs"] = nil
+	}
+	res := s.db.WithContext(ctx).Model(&model.Client{}).Where("id = ?", id).Updates(updates)
 	if res.Error != nil {
 		return nil, res.Error
 	}

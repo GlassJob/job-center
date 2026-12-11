@@ -129,6 +129,9 @@ func compileSchemaInstance(raw []byte) (*jsonschema.Schema, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 与管理端一致：写了 x-ui.props.valueFormat 时，日期串由 EP 格式决定，
+	// 校验不再套用 JSON Schema 的 date/time/date-time。
+	doc = relaxTemporalFormat(doc)
 	c := jsonschema.NewCompiler()
 	c.UseLoader(denyLoader{})
 	c.AssertFormat()
@@ -141,6 +144,38 @@ func compileSchemaInstance(raw []byte) (*jsonschema.Schema, error) {
 		return nil, fmt.Errorf("params_schema does not compile: %w", err)
 	}
 	return sch, nil
+}
+
+func relaxTemporalFormat(doc any) any {
+	m, ok := doc.(map[string]any)
+	if !ok {
+		return doc
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	format, _ := out["format"].(string)
+	if format == "date" || format == "time" || format == "date-time" {
+		if xui, ok := out["x-ui"].(map[string]any); ok {
+			if props, ok := xui["props"].(map[string]any); ok {
+				if vf, ok := props["valueFormat"].(string); ok && vf != "" {
+					delete(out, "format")
+				}
+			}
+		}
+	}
+	if props, ok := out["properties"].(map[string]any); ok {
+		next := make(map[string]any, len(props))
+		for k, v := range props {
+			next[k] = relaxTemporalFormat(v)
+		}
+		out["properties"] = next
+	}
+	if items, ok := out["items"]; ok {
+		out["items"] = relaxTemporalFormat(items)
+	}
+	return out
 }
 
 // ValidateParams 用已编译的 params_schema 校验触发参数或 default_params。

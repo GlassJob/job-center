@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GlassJob/job-center/internal/model"
+	"github.com/GlassJob/job-center/internal/pkg/clientacl"
 	"github.com/GlassJob/job-center/internal/pkg/idgen"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -98,7 +99,7 @@ type InstanceListRow struct {
 	ServiceName string `gorm:"column:service_name"`
 }
 
-func (s *Store) ListInstances(ctx context.Context, serviceID, keyword, status string, page, limit int) ([]InstanceListRow, int64, error) {
+func (s *Store) ListInstances(ctx context.Context, serviceID, keyword, status string, page, limit int, acl clientacl.Filter) ([]InstanceListRow, int64, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -112,6 +113,7 @@ func (s *Store) ListInstances(ctx context.Context, serviceID, keyword, status st
 	if sid := strings.TrimSpace(serviceID); sid != "" {
 		countQ = countQ.Where("i.service_id = ?", sid)
 	}
+	countQ = clientacl.ApplyServiceScope(countQ, "i.service_id", acl)
 	if kw := strings.TrimSpace(keyword); kw != "" {
 		like := likePat(kw)
 		countQ = countQ.Where(
@@ -133,6 +135,7 @@ func (s *Store) ListInstances(ctx context.Context, serviceID, keyword, status st
 	if sid := strings.TrimSpace(serviceID); sid != "" {
 		q = q.Where("i.service_id = ?", sid)
 	}
+	q = clientacl.ApplyServiceScope(q, "i.service_id", acl)
 	if kw := strings.TrimSpace(keyword); kw != "" {
 		like := likePat(kw)
 		q = q.Where(

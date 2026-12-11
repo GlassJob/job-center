@@ -69,7 +69,52 @@
 
 Rotate 会重新生成 `secret`/`secret_enc`/`secret_hash`；旧行无 `secret_enc` 的凭据需 Rotate 或重建后才能走 WS HMAC。
 
-其余 Admin 资源（services / clients / jobs / states / schedules / audits）见 Bruno 目录；行为与 Phase A 一致。
+其余 Admin 资源（services / jobs / states / schedules / audits）见 Bruno 目录；行为与 Phase A 一致。
+
+---
+
+## Admin：API 客户端（HMAC 调用方）
+
+| 方法 | 路径 | 权限 |
+|------|------|------|
+| GET | `/v1/admin/clients` | `job.client.view` |
+| GET | `/v1/admin/clients/:clientId` | `job.client.view` |
+| POST | `/v1/admin/clients` | `job.client.manage` |
+| PATCH | `/v1/admin/clients/:clientId` | `job.client.manage` |
+| POST | `/v1/admin/clients/:clientId/rotate` | `job.client.manage` |
+| POST | `/v1/admin/clients/:clientId/revoke` | `job.client.manage` |
+| DELETE | `/v1/admin/clients/:clientId` | `job.client.manage` |
+
+### scopes
+
+白名单：`job.service.{view,manage}`、`job.job.{view,manage}`、`job.execution.{trigger,cancel}`、`job.schedule.{view,manage}`、`job.state.{view,manage}`、`job.credential.{view,manage}`、`job.instance.view`、`job.client.{view,manage}`、`job.audit.view`。普通 Create/Patch **不能**写入 `*`（仅 bootstrap/存量）。
+
+### allowed_jobs（任务级资源绑定）
+
+- 字段 `null`（默认）：不限制服务/任务
+- 非空数组：仅列出的 `service_id`；未列出的服务一律拒绝
+- 条目 `job_codes: null`：该服务全部任务，允许服务级写（凭据/服务 manage，仍需对应 scope）
+- 条目 `job_codes: []` 或非空 codes：有限任务；**禁止**该服务 credential/service manage；codes 支持精确 / `prefix.*` / `*`
+- 字段空数组 `[]` 非法
+- Patch 清空为不限制：`clear_allowed_jobs: true`
+
+受限客户端（`allowed_jobs != null`）额外规则：
+
+- `GET /overview`、`POST /scheduler/regenerate` → 403
+- 列表/stats 按绑定过滤；`:serviceId` / `:jobId` 路由硬拦截
+- Create job 时 body.`code` 须通过绑定
+
+Create 示例：
+
+```json
+{
+  "name": "ci-trigger",
+  "scopes": ["job.job.view", "job.execution.trigger"],
+  "allowed_jobs": [
+    { "service_id": "<uuid>", "job_codes": ["demo.*"] }
+  ]
+}
+```
 
 ---
 
@@ -154,10 +199,10 @@ List query：`page` / `limit` / `status`（`ONLINE`\|`OFFLINE`\|`DRAINING`\|`SUS
 | GET | `/v1/admin/executions` | `job.job.view` |
 | GET | `/v1/admin/executions/stats` | `job.job.view` |
 | GET | `/v1/admin/services/:serviceId/jobs/:jobId/executions` | `job.job.view` |
-| POST | `/v1/admin/services/:serviceId/jobs/:jobId/executions` | `job.job.manage` |
+| POST | `/v1/admin/services/:serviceId/jobs/:jobId/executions` | `job.execution.trigger`（兼容 `job.job.manage`） |
 | GET | `/v1/admin/services/:serviceId/jobs/:jobId/executions/:executionId` | `job.job.view` |
 | GET | `/v1/admin/services/:serviceId/jobs/:jobId/executions/:executionId/logs` | `job.job.view` |
-| POST | `/v1/admin/services/:serviceId/jobs/:jobId/executions/:executionId/cancel` | `job.job.manage` |
+| POST | `/v1/admin/services/:serviceId/jobs/:jobId/executions/:executionId/cancel` | `job.execution.cancel`（兼容 `job.job.manage`） |
 
 执行列表 query：`keyword` / `service_id` / `job_id` / `status` / `instance_id` / `created_from` / `created_to` / `page` / `limit`。  
 `GET /executions/stats` query：`from` / `to`（必填，RFC3339）/ 可选 `service_id` / `job_id`；最长 90 天。返回 `days[]`（上海自然日分桶：`date`/`total`/`success`/`failed`/`canceled`/`running`）与 `by_status`（`STATUS -> count`）。  

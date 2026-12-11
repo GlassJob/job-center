@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/GlassJob/job-center/internal/model"
+	"github.com/GlassJob/job-center/internal/pkg/clientacl"
 )
 
 const overviewTZ = "Asia/Shanghai"
@@ -149,7 +150,7 @@ func (s *Store) GetOverview(ctx context.Context, from, to *time.Time) (*model.Ov
 	}
 
 	rangeStart, rangeEnd := OverviewRange(from, to)
-	days, err := s.aggregateExecutionDays(ctx, rangeStart, rangeEnd, "", "")
+	days, err := s.aggregateExecutionDays(ctx, rangeStart, rangeEnd, "", "", clientacl.Filter{})
 	if err != nil {
 		return nil, err
 	}
@@ -187,7 +188,7 @@ type ExecutionDayAgg struct {
 	Running  int64
 }
 
-func (s *Store) aggregateExecutionDays(ctx context.Context, from, to time.Time, serviceID, jobID string) ([]ExecutionDayAgg, error) {
+func (s *Store) aggregateExecutionDays(ctx context.Context, from, to time.Time, serviceID, jobID string, acl clientacl.Filter) ([]ExecutionDayAgg, error) {
 	loc := shanghaiLocation()
 	type dayAgg struct {
 		Day      string `gorm:"column:day"`
@@ -221,6 +222,10 @@ func (s *Store) aggregateExecutionDays(ctx context.Context, from, to time.Time, 
 	if jobID != "" {
 		q += ` AND job_id = ?`
 		args = append(args, jobID)
+	}
+	if frag, fragArgs := clientacl.JobScopeSQL("service_id", "job_code", acl); frag != "" {
+		q += ` AND ` + frag
+		args = append(args, fragArgs...)
 	}
 	q += ` GROUP BY DATE_FORMAT(DATE_ADD(created_at, INTERVAL 8 HOUR), '%Y-%m-%d')`
 
@@ -260,9 +265,9 @@ type ExecutionStats struct {
 	ByStatus map[string]int64
 }
 
-func (s *Store) GetExecutionStats(ctx context.Context, from, to time.Time, serviceID, jobID string) (*ExecutionStats, error) {
+func (s *Store) GetExecutionStats(ctx context.Context, from, to time.Time, serviceID, jobID string, acl clientacl.Filter) (*ExecutionStats, error) {
 	start, end := OverviewRange(&from, &to)
-	days, err := s.aggregateExecutionDays(ctx, start, end, serviceID, jobID)
+	days, err := s.aggregateExecutionDays(ctx, start, end, serviceID, jobID, acl)
 	if err != nil {
 		return nil, err
 	}
@@ -279,6 +284,7 @@ func (s *Store) GetExecutionStats(ctx context.Context, from, to time.Time, servi
 	if jobID != "" {
 		q = q.Where("job_id = ?", jobID)
 	}
+	q = clientacl.ApplyJobScope(q, "service_id", "job_code", acl)
 	var rows []statusCount
 	if err := q.Group("status").Scan(&rows).Error; err != nil {
 		return nil, err

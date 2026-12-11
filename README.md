@@ -5,6 +5,7 @@ GlassJob 的任务调度中心，提供管理 API 与 Executor WebSocket 协议�
 - [架构](docs/architecture.md)
 - [管理 API](docs/api.md)
 - [WebSocket 协议 1.1](docs/protocol-websocket-v1.1.md)
+- [params_schema 编写指南](docs/params-schema.md)（执行器注册参数结构 / 管理端表单）
 - [配置示例](configs/config.example.yaml)
 
 ## License

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/GlassJob/job-center/internal/model"
+	"github.com/GlassJob/job-center/internal/pkg/clientacl"
 	"github.com/GlassJob/job-center/internal/repository/mysql"
 )
 
@@ -40,7 +41,7 @@ func (s *Instances) List(ctx context.Context, serviceID, keyword, status string,
 			return nil, 0, Invalidf("状态")
 		}
 	}
-	list, total, err := s.store.ListInstances(ctx, serviceID, keyword, status, page, limit)
+	list, total, err := s.store.ListInstances(ctx, serviceID, keyword, status, page, limit, clientacl.FilterFrom(ctx))
 	if err != nil {
 		return nil, 0, err
 	}

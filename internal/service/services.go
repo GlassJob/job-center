@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/GlassJob/job-center/internal/model"
+	"github.com/GlassJob/job-center/internal/pkg/clientacl"
 	"github.com/GlassJob/job-center/internal/pkg/idgen"
 	"github.com/GlassJob/job-center/internal/repository/mysql"
 )
@@ -83,7 +84,7 @@ func (s *Services) GetService(ctx context.Context, id string) (*model.ServiceDet
 }
 
 func (s *Services) ListServices(ctx context.Context, keyword string, directory *string, page, limit int) ([]model.ServiceDetail, int64, error) {
-	list, total, err := s.store.ListServices(ctx, keyword, directory, page, limit)
+	list, total, err := s.store.ListServices(ctx, keyword, directory, page, limit, clientacl.FilterFrom(ctx))
 	if err != nil {
 		return nil, 0, err
 	}

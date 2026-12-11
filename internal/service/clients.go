@@ -21,16 +21,20 @@ func NewClients(store *mysql.Store, pepper string) *Clients {
 }
 
 type CreateClientInput struct {
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Scopes      []string `json:"scopes"`
+	Name        string                    `json:"name"`
+	Description string                    `json:"description"`
+	Scopes      []string                  `json:"scopes"`
+	AllowedJobs *[]model.ClientAllowedJob `json:"allowed_jobs"`
 }
 
 type PatchClientInput struct {
-	Name        *string   `json:"name"`
-	Description *string   `json:"description"`
-	Status      *string   `json:"status"`
+	Name        *string `json:"name"`
+	Description *string `json:"description"`
+	Status      *string `json:"status"`
 	Scopes      *[]string `json:"scopes"`
+	// AllowedJobs: omit=不改；显式设置用 ClearAllowedJobs 清空为不限制
+	AllowedJobs      *[]model.ClientAllowedJob `json:"allowed_jobs"`
+	ClearAllowedJobs bool                      `json:"clear_allowed_jobs"`
 }
 
 func (s *Clients) List(ctx context.Context, keyword, status string, page, limit int) ([]model.ClientView, int64, error) {
@@ -69,7 +73,11 @@ func (s *Clients) Create(ctx context.Context, in CreateClientInput, createdBy st
 	if len(desc) > 1000 {
 		return nil, Invalidf("描述")
 	}
-	scopes, err := normalizeScopes(in.Scopes)
+	scopes, err := normalizeScopes(in.Scopes, false)
+	if err != nil {
+		return nil, err
+	}
+	allowed, err := s.normalizeAllowedJobs(ctx, in.AllowedJobs)
 	if err != nil {
 		return nil, err
 	}
@@ -98,6 +106,7 @@ func (s *Clients) Create(ctx context.Context, in CreateClientInput, createdBy st
 		SecretHint:  auth.SecretHint(secret),
 		Status:      model.ClientStatusActive,
 		Scopes:      scopes,
+		AllowedJobs: allowed,
 		CreatedBy:   createdBy,
 	}
 	if err := s.store.CreateClient(ctx, c); err != nil {
@@ -152,11 +161,22 @@ func (s *Clients) Patch(ctx context.Context, id string, in PatchClientInput) (*m
 		p.Status = &st
 	}
 	if in.Scopes != nil {
-		scopes, err := normalizeScopes(*in.Scopes)
+		scopes, err := normalizeScopes(*in.Scopes, false)
 		if err != nil {
 			return nil, err
 		}
 		p.Scopes = &scopes
+	}
+	if in.ClearAllowedJobs {
+		p.SetAllowedJobs = true
+		p.AllowedJobs = nil
+	} else if in.AllowedJobs != nil {
+		allowed, err := s.normalizeAllowedJobs(ctx, in.AllowedJobs)
+		if err != nil {
+			return nil, err
+		}
+		p.SetAllowedJobs = true
+		p.AllowedJobs = allowed
 	}
 	c, err := s.store.PatchClient(ctx, id, p)
 	if errors.Is(err, mysql.ErrNotFound) {
@@ -273,7 +293,8 @@ func (s *Clients) Delete(ctx context.Context, id, revokedBy string, hard bool) (
 	return &DeleteClientResult{Hard: true}, nil
 }
 
-func normalizeScopes(in []string) ([]string, error) {
+// normalizeScopes allowStar=false 时拒绝 * 与未知 scope。
+func normalizeScopes(in []string, allowStar bool) ([]string, error) {
 	if in == nil {
 		return []string{}, nil
 	}
@@ -287,11 +308,51 @@ func normalizeScopes(in []string) ([]string, error) {
 		if len(s) > 64 {
 			return nil, Invalidf("scope 过长")
 		}
+		if s == "*" {
+			if !allowStar {
+				return nil, Invalidf("不允许写入 scope *")
+			}
+		} else if _, ok := KnownClientScopes[s]; !ok {
+			return nil, Invalidf("未知 scope %s", s)
+		}
 		if _, ok := seen[s]; ok {
 			continue
 		}
 		seen[s] = struct{}{}
 		out = append(out, s)
+	}
+	return out, nil
+}
+
+// normalizeAllowedJobs：nil 指针 = 不限制（返回 nil slice for DB NULL）；非 nil 空数组非法。
+func (s *Clients) normalizeAllowedJobs(ctx context.Context, in *[]model.ClientAllowedJob) ([]model.ClientAllowedJob, error) {
+	if in == nil {
+		return nil, nil
+	}
+	if len(*in) == 0 {
+		return nil, Invalidf("allowed_jobs 不能为空数组，请省略或 clear_allowed_jobs")
+	}
+	seen := map[string]struct{}{}
+	out := make([]model.ClientAllowedJob, 0, len(*in))
+	for _, e := range *in {
+		sid := strings.TrimSpace(e.ServiceID)
+		if sid == "" {
+			return nil, Invalidf("allowed_jobs.service_id")
+		}
+		if _, ok := seen[sid]; ok {
+			return nil, Invalidf("allowed_jobs 重复 service_id")
+		}
+		if _, err := s.store.GetService(ctx, sid); errors.Is(err, mysql.ErrNotFound) {
+			return nil, Invalidf("allowed_jobs 服务不存在")
+		} else if err != nil {
+			return nil, err
+		}
+		codes, err := normalizeJobCodes(e.JobCodes)
+		if err != nil {
+			return nil, err
+		}
+		seen[sid] = struct{}{}
+		out = append(out, model.ClientAllowedJob{ServiceID: sid, JobCodes: codes})
 	}
 	return out, nil
 }

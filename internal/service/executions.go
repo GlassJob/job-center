@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GlassJob/job-center/internal/model"
+	"github.com/GlassJob/job-center/internal/pkg/clientacl"
 	"github.com/GlassJob/job-center/internal/pkg/idgen"
 	"github.com/GlassJob/job-center/internal/repository/mysql"
 	"github.com/GlassJob/job-center/pkg/protocol"
@@ -394,7 +395,7 @@ func (s *Executions) Stats(ctx context.Context, fromRaw, toRaw, serviceID, jobID
 			return nil, err
 		}
 	}
-	raw, err := s.store.GetExecutionStats(ctx, *from, *to, sid, jid)
+	raw, err := s.store.GetExecutionStats(ctx, *from, *to, sid, jid, clientacl.FilterFrom(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -448,7 +449,7 @@ func (s *Executions) List(ctx context.Context, keyword, serviceID, jobID, status
 
 	rows, total, err := s.store.ListExecutions(ctx, mysql.ListExecutionsFilter{
 		Keyword: keyword, ServiceID: serviceID, JobID: jobID, Status: status, InstanceID: instanceID,
-		CreatedFrom: from, CreatedTo: to, Page: page, Limit: limit,
+		CreatedFrom: from, CreatedTo: to, Page: page, Limit: limit, ACL: clientacl.FilterFrom(ctx),
 	})
 	if err != nil {
 		return nil, 0, err

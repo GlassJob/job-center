@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/GlassJob/job-center/internal/model"
+	"github.com/GlassJob/job-center/internal/pkg/clientacl"
 	"gorm.io/gorm"
 )
 
@@ -69,7 +70,7 @@ type JobListRow struct {
 	ServiceName string `gorm:"column:service_name"`
 }
 
-func (s *Store) ListJobs(ctx context.Context, serviceID, keyword, status string, enabled *bool, directory *string, page, limit int) ([]JobListRow, int64, error) {
+func (s *Store) ListJobs(ctx context.Context, serviceID, keyword, status string, enabled *bool, directory *string, page, limit int, acl clientacl.Filter) ([]JobListRow, int64, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -83,6 +84,7 @@ func (s *Store) ListJobs(ctx context.Context, serviceID, keyword, status string,
 	if sid := strings.TrimSpace(serviceID); sid != "" {
 		countQ = countQ.Where("j.service_id = ?", sid)
 	}
+	countQ = clientacl.ApplyJobScope(countQ, "j.service_id", "j.code", acl)
 	if kw := strings.TrimSpace(keyword); kw != "" {
 		like := likePat(kw)
 		countQ = countQ.Where(
@@ -108,6 +110,7 @@ func (s *Store) ListJobs(ctx context.Context, serviceID, keyword, status string,
 	if sid := strings.TrimSpace(serviceID); sid != "" {
 		q = q.Where("j.service_id = ?", sid)
 	}
+	q = clientacl.ApplyJobScope(q, "j.service_id", "j.code", acl)
 	if kw := strings.TrimSpace(keyword); kw != "" {
 		like := likePat(kw)
 		q = q.Where(

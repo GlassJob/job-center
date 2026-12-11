@@ -8,7 +8,9 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/GlassJob/job-center/internal/model"
 	"github.com/GlassJob/job-center/internal/pkg/auth"
+	"github.com/GlassJob/job-center/internal/pkg/clientacl"
 	"github.com/GlassJob/job-center/internal/repository/mysql"
 	"github.com/gin-gonic/gin"
 )
@@ -29,7 +31,8 @@ type AuthConfig struct {
 	Nonces *auth.NonceCache
 }
 
-func Auth(cfg AuthConfig, requireScope string) gin.HandlerFunc {
+// Auth 校验 HMAC；requireScopes 非空时客户端需具备其中任一 scope（或 *）。
+func Auth(cfg AuthConfig, requireScopes ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		clientID := c.GetHeader(auth.HeaderClientID)
 		ts := c.GetHeader(auth.HeaderTimestamp)
@@ -89,8 +92,8 @@ func Auth(cfg AuthConfig, requireScope string) gin.HandlerFunc {
 			abortJSON(c, http.StatusUnauthorized, 40100, "签名校验失败")
 			return
 		}
-		if requireScope != "" && !hasScope(cl.Scopes, requireScope) {
-			abortJSON(c, http.StatusForbidden, 40300, "缺少权限 "+requireScope)
+		if len(requireScopes) > 0 && !hasAnyScope(cl.Scopes, requireScopes...) {
+			abortJSON(c, http.StatusForbidden, 40300, "缺少权限 "+requireScopes[0])
 			return
 		}
 
@@ -100,15 +103,21 @@ func Auth(cfg AuthConfig, requireScope string) gin.HandlerFunc {
 		ctx = context.WithValue(ctx, ctxOperatorID, opID)
 		ctx = context.WithValue(ctx, ctxOperatorName, opName)
 		ctx = context.WithValue(ctx, ctxScopes, cl.Scopes)
+		ctx = clientacl.WithAllowedJobs(ctx, cl.AllowedJobs)
 		c.Request = c.Request.WithContext(ctx)
 		c.Next()
 	}
 }
 
-func hasScope(scopes []string, want string) bool {
+func hasAnyScope(scopes []string, want ...string) bool {
 	for _, s := range scopes {
-		if s == "*" || s == want {
+		if s == "*" {
 			return true
+		}
+		for _, w := range want {
+			if s == w {
+				return true
+			}
 		}
 	}
 	return false
@@ -127,6 +136,16 @@ func OperatorID(ctx context.Context) string {
 func OperatorName(ctx context.Context) string {
 	v, _ := ctx.Value(ctxOperatorName).(string)
 	return v
+}
+
+// AllowedJobs 返回客户端任务绑定；nil = 不限制。
+func AllowedJobs(ctx context.Context) []model.ClientAllowedJob {
+	return clientacl.AllowedJobsFrom(ctx)
+}
+
+// ACLFilter 从 context 构造列表过滤。
+func ACLFilter(ctx context.Context) clientacl.Filter {
+	return clientacl.FilterFrom(ctx)
 }
 
 func abortJSON(c *gin.Context, httpStatus, code int, msg string) {

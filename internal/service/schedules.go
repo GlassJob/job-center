@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GlassJob/job-center/internal/model"
+	"github.com/GlassJob/job-center/internal/pkg/clientacl"
 	"github.com/GlassJob/job-center/internal/pkg/idgen"
 	"github.com/GlassJob/job-center/internal/pkg/jobmeta"
 	"github.com/GlassJob/job-center/internal/pkg/jobtraits"
@@ -657,7 +658,7 @@ func (s *Schedules) TriggerStats(ctx context.Context, fromRaw, toRaw, serviceID,
 			return nil, err
 		}
 	}
-	raw, err := s.store.GetTriggerStats(ctx, *from, *to, sid, jid, schID)
+	raw, err := s.store.GetTriggerStats(ctx, *from, *to, sid, jid, schID, clientacl.FilterFrom(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -728,6 +729,7 @@ func (s *Schedules) ListTriggers(
 		FireTo:     to,
 		Page:       page,
 		Limit:      limit,
+		ACL:        clientacl.FilterFrom(ctx),
 	})
 	if err != nil {
 		return nil, 0, err
