@@ -507,6 +507,11 @@ func (s *Executor) RegisterWithSession(ctx context.Context, sess *Session, req p
 	if err := s.store.SetRegisterIssues(ctx, inst.ID, registerIssues(ack)); err != nil {
 		return nil, err
 	}
+	// 注册会把 running_count 写成 0；按仍在 DISPATCHING/ACKNOWLEDGED/RUNNING 的 attempt 立即校正，
+	// 避免刚上线就被超卖派发，执行器回 CAPACITY_FULL。
+	if n, err := s.store.CountActiveAttemptsForInstance(ctx, inst.ID); err == nil {
+		_ = s.store.SetInstanceRunningCount(ctx, inst.ID, uint(n))
+	}
 	s.wakeClaim()
 	return ack, nil
 }

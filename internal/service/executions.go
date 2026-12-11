@@ -614,8 +614,12 @@ func (s *Executions) requeueLostAttempt(ctx context.Context, a *model.Attempt, r
 			"finished_at":   now,
 		})
 	}
-	if a.Status == model.AttemptRunning && a.InstanceID != nil {
-		_ = s.store.AdjustInstanceRunning(ctx, *a.InstanceID, -1)
+	// 派发时已占容量；DISPATCHING/ACKNOWLEDGED/RUNNING 释放时都要减。
+	if a.InstanceID != nil {
+		switch a.Status {
+		case model.AttemptDispatching, model.AttemptAcknowledged, model.AttemptRunning:
+			_ = s.store.AdjustInstanceRunning(ctx, *a.InstanceID, -1)
+		}
 	}
 	return s.store.UpdateExecutionFields(ctx, exec.ID, map[string]any{
 		"status":        model.ExecStatusQueued,
@@ -853,7 +857,7 @@ func (s *Executions) OnCancelled(ctx context.Context, instanceID string, msg pro
 		return rejectAck(msg.AttemptID, err)
 	}
 	finished := parseProtoTime(msg.FinishedAt)
-	wasRunning := a.Status == model.AttemptRunning
+	heldSlot := a.Status == model.AttemptDispatching || a.Status == model.AttemptAcknowledged || a.Status == model.AttemptRunning
 	fields := map[string]any{
 		"status":        model.AttemptCancelled,
 		"finished_at":   finished,
@@ -870,7 +874,7 @@ func (s *Executions) OnCancelled(ctx context.Context, instanceID string, msg pro
 		"finished_at":   finished,
 		"status_reason": cancelReason(msg.StoppedBy, "CANCELLED"),
 	})
-	if wasRunning && a.InstanceID != nil {
+	if heldSlot && a.InstanceID != nil {
 		_ = s.store.AdjustInstanceRunning(ctx, *a.InstanceID, -1)
 	}
 	return okAck(msg.AttemptID)
@@ -950,6 +954,8 @@ func (s *Executions) dispatch(ctx context.Context, exec *model.Execution, job *m
 	if err := s.store.SetExecutionDispatching(ctx, exec.ID, a.ID, attemptNo); err != nil {
 		return nil, err
 	}
+	// 派发即占容量，避免 started 前重复选中同一实例导致 CAPACITY_FULL。
+	_ = s.store.AdjustInstanceRunning(ctx, inst.ID, 1)
 	msg := protocol.TaskExecute{
 		ExecutionID:    exec.ID,
 		AttemptID:      a.ID,
@@ -984,7 +990,22 @@ func (s *Executions) OnExecuteAck(ctx context.Context, instanceID string, ack pr
 	}
 	now := time.Now().UTC()
 	if !ack.Accepted {
-		_ = s.finalizeFailed(ctx, a, now, "REJECTED_BY_EXECUTOR", "REJECTED", "executor rejected", nil)
+		code := "REJECTED_BY_EXECUTOR"
+		msg := "executor rejected"
+		if ack.Error != nil {
+			if strings.TrimSpace(ack.Error.Code) != "" {
+				code = strings.TrimSpace(ack.Error.Code)
+			}
+			if strings.TrimSpace(ack.Error.Message) != "" {
+				msg = strings.TrimSpace(ack.Error.Message)
+			}
+		}
+		// 启动/重连瞬间中心可能超卖容量；CAPACITY_FULL 应排队重派，而不是直接失败。
+		if code == "CAPACITY_FULL" {
+			_ = s.requeueLostAttempt(ctx, a, "CAPACITY_FULL")
+			return okAck(ack.AttemptID)
+		}
+		_ = s.finalizeFailed(ctx, a, now, code, code, msg, nil)
 		return okAck(ack.AttemptID)
 	}
 	_ = s.store.UpdateAttemptFields(ctx, a.ID, map[string]any{
@@ -1008,9 +1029,6 @@ func (s *Executions) OnStarted(ctx context.Context, instanceID string, msg proto
 		"status":     model.ExecStatusRunning,
 		"started_at": started,
 	})
-	if a.InstanceID != nil {
-		_ = s.store.AdjustInstanceRunning(ctx, *a.InstanceID, 1)
-	}
 	return okAck(msg.AttemptID)
 }
 
