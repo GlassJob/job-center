@@ -32,7 +32,7 @@
 | `"format": "time"` | 时间选择 | 默认补本地时区 |
 | `oneOf` / `anyOf` / `allOf` / `if` / `$ref` / `prefixItems` / `patternProperties` / `dependentSchemas` / `type` 为数组 | JSON 文本框 | 仍按 schema 校验 |
 
-常用契约字段：`title`、`description`、`default`、`required`、`additionalProperties`、`minItems` / `maxItems`、`minLength` / `maxLength`、`pattern`、`readOnly`。
+常用契约字段：`title`（表单 label）、`description`（label 旁圆圈 i 的 tooltip）、`default`、`required`、`additionalProperties`、`minItems` / `maxItems`、`minLength` / `maxLength`、`pattern`、`readOnly`。
 
 ### 示例
 
