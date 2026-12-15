@@ -212,6 +212,16 @@ func (s *Executions) CronTrigger(ctx context.Context, scheduleID string, fireAt 
 	if job.Status != model.JobStatusActive || !job.Enabled {
 		return &CronTriggerResult{Skipped: true, SkipReason: "JOB_NOT_ACTIVE"}, nil
 	}
+	svc, err := s.store.GetService(ctx, job.ServiceID)
+	if errors.Is(err, mysql.ErrNotFound) {
+		return &CronTriggerResult{Skipped: true, SkipReason: "SERVICE_NOT_FOUND"}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if svc.Status != model.ServiceStatusActive {
+		return &CronTriggerResult{Skipped: true, SkipReason: "SERVICE_DISABLED"}, nil
+	}
 
 	has, err := s.store.HasOnlineInstanceForJob(ctx, job.ServiceID, job.ID)
 	if err != nil {
@@ -400,11 +410,20 @@ func (s *Executions) Stats(ctx context.Context, fromRaw, toRaw, serviceID, jobID
 		return nil, err
 	}
 	out := &model.ExecutionStatsView{
-		Days:     make([]model.ExecutionStatsDay, 0, len(raw.Days)),
-		ByStatus: raw.ByStatus,
+		Days:      make([]model.ExecutionStatsDay, 0, len(raw.Days)),
+		ByStatus:  raw.ByStatus,
+		HeatGrain: raw.HeatGrain,
+		HeatDays:  raw.HeatDays,
+		Heatmap:   raw.Heatmap,
 	}
 	if out.ByStatus == nil {
 		out.ByStatus = map[string]int64{}
+	}
+	if out.Heatmap == nil {
+		out.Heatmap = []model.HeatCell{}
+	}
+	if out.HeatDays == nil {
+		out.HeatDays = []string{}
 	}
 	for _, d := range raw.Days {
 		out.Days = append(out.Days, model.ExecutionStatsDay{
@@ -500,6 +519,86 @@ func (s *Executions) ListByJob(ctx context.Context, serviceID, jobID, keyword, s
 		return nil, 0, err
 	}
 	return s.List(ctx, keyword, job.ServiceID, job.ID, status, instanceID, createdFrom, createdTo, page, limit)
+}
+
+// SearchLogs 按入库时间检索执行日志。level 空=全部级别，或 DEBUG / INFO / WARN / ERROR。时间范围最长 7 天。
+func (s *Executions) SearchLogs(ctx context.Context, fromRaw, toRaw, level, serviceID, jobID, keyword string, page, limit int) ([]model.ExecutionLogHit, int64, error) {
+	f, err := s.prepareLogSearch(ctx, fromRaw, toRaw, level, serviceID, jobID, keyword, page, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	return s.store.SearchExecutionLogs(ctx, f)
+}
+
+// LogStats 与 SearchLogs 同一筛选下的级别趋势。跨度不超过 48 小时按上海时区小时分桶，否则按自然日。
+func (s *Executions) LogStats(ctx context.Context, fromRaw, toRaw, level, serviceID, jobID, keyword string) (*model.ExecutionLogStats, error) {
+	f, err := s.prepareLogSearch(ctx, fromRaw, toRaw, level, serviceID, jobID, keyword, 1, 20)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.ExecutionLogStats(ctx, f)
+}
+
+func (s *Executions) prepareLogSearch(ctx context.Context, fromRaw, toRaw, level, serviceID, jobID, keyword string, page, limit int) (mysql.SearchLogsFilter, error) {
+	from, err := parseOptionalTime("from", fromRaw)
+	if err != nil {
+		return mysql.SearchLogsFilter{}, err
+	}
+	to, err := parseOptionalTime("to", toRaw)
+	if err != nil {
+		return mysql.SearchLogsFilter{}, err
+	}
+	if from == nil || to == nil {
+		return mysql.SearchLogsFilter{}, Invalidf("from 与 to 必填")
+	}
+	if !from.Before(*to) {
+		return mysql.SearchLogsFilter{}, Invalidf("开始时间必须早于结束时间")
+	}
+	if to.Sub(*from) > 7*24*time.Hour {
+		return mysql.SearchLogsFilter{}, Invalidf("时间范围最长 7 天")
+	}
+	levels, err := logLevels(level)
+	if err != nil {
+		return mysql.SearchLogsFilter{}, err
+	}
+	sid := strings.TrimSpace(serviceID)
+	jid := strings.TrimSpace(jobID)
+	if sid != "" {
+		if _, err := s.store.GetService(ctx, sid); errors.Is(err, mysql.ErrNotFound) {
+			return mysql.SearchLogsFilter{}, NotFoundf("服务")
+		} else if err != nil {
+			return mysql.SearchLogsFilter{}, err
+		}
+	}
+	if jid != "" {
+		if _, err := s.store.GetJobByID(ctx, jid); errors.Is(err, mysql.ErrNotFound) {
+			return mysql.SearchLogsFilter{}, NotFoundf("任务")
+		} else if err != nil {
+			return mysql.SearchLogsFilter{}, err
+		}
+	}
+	return mysql.SearchLogsFilter{
+		From:      *from,
+		To:        *to,
+		Levels:    levels,
+		ServiceID: sid,
+		JobID:     jid,
+		Keyword:   keyword,
+		Page:      page,
+		Limit:     limit,
+		ACL:       clientacl.FilterFrom(ctx),
+	}, nil
+}
+
+func logLevels(raw string) ([]string, error) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "":
+		return []string{"DEBUG", "INFO", "WARN", "ERROR"}, nil
+	case "DEBUG", "INFO", "WARN", "ERROR":
+		return []string{strings.ToUpper(strings.TrimSpace(raw))}, nil
+	default:
+		return nil, Invalidf("level 只能是 DEBUG、INFO、WARN 或 ERROR")
+	}
 }
 
 // ListLogs 拉取执行日志（after=sequence）。

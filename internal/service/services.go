@@ -15,11 +15,16 @@ import (
 var serviceCodeRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,63}$`)
 
 type Services struct {
-	store *mysql.Store
+	store     *mysql.Store
+	schedules *Schedules
 }
 
 func NewServices(store *mysql.Store) *Services {
 	return &Services{store: store}
+}
+
+func (s *Services) SetSchedules(schedules *Schedules) {
+	s.schedules = schedules
 }
 
 type CreateServiceInput struct {
@@ -100,6 +105,17 @@ type PatchServiceInput struct {
 }
 
 func (s *Services) PatchService(ctx context.Context, id string, in PatchServiceInput) (*model.Service, error) {
+	var prevStatus string
+	if in.Status != nil {
+		cur, err := s.store.GetService(ctx, id)
+		if errors.Is(err, mysql.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		prevStatus = cur.Status
+	}
 	p := mysql.ServicePatch{}
 	if in.Name != nil {
 		n := strings.TrimSpace(*in.Name)
@@ -142,7 +158,23 @@ func (s *Services) PatchService(ctx context.Context, id string, in PatchServiceI
 		return nil, err
 	}
 	s.fillServicePath(ctx, svc)
+	if p.Status != nil && prevStatus != *p.Status {
+		s.syncServiceTriggers(ctx, id, *p.Status)
+	}
 	return svc, nil
+}
+
+func (s *Services) syncServiceTriggers(ctx context.Context, id, status string) {
+	if s.schedules == nil {
+		return
+	}
+	if status == model.ServiceStatusDisabled {
+		s.schedules.PauseServiceTriggers(ctx, id)
+		return
+	}
+	if status == model.ServiceStatusActive {
+		s.schedules.ResumeServiceTriggers(ctx, id)
+	}
 }
 
 func (s *Services) fillServicePath(ctx context.Context, svc *model.Service) {
@@ -198,6 +230,7 @@ func (s *Services) DeleteService(ctx context.Context, id string, hard bool) (*De
 		if err != nil {
 			return nil, err
 		}
+		s.syncServiceTriggers(ctx, id, model.ServiceStatusDisabled)
 		return &DeleteServiceResult{Hard: false, Service: svc}, nil
 	}
 	jobs, instances, credentials, deployments, err := s.store.CountServiceDependents(ctx, id)

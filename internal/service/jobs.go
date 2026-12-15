@@ -16,11 +16,16 @@ import (
 var jobCodeRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,127}$`)
 
 type Jobs struct {
-	store *mysql.Store
+	store     *mysql.Store
+	schedules *Schedules
 }
 
 func NewJobs(store *mysql.Store) *Jobs {
 	return &Jobs{store: store}
+}
+
+func (s *Jobs) SetSchedules(schedules *Schedules) {
+	s.schedules = schedules
 }
 
 type CreateJobInput struct {
@@ -80,7 +85,7 @@ func (s *Jobs) List(ctx context.Context, serviceID, keyword, status, enabledRaw 
 		}
 		enabled = &v
 	}
-	return s.listJobs(ctx, serviceID, keyword, status, enabled, directory, page, limit, false)
+	return s.listJobs(ctx, serviceID, keyword, status, enabled, directory, page, limit, true)
 }
 
 // ListGlobal 全局任务列表，附带服务字段、调度摘要与最近执行。
@@ -102,6 +107,72 @@ func (s *Jobs) ListGlobal(ctx context.Context, serviceID, keyword, status, enabl
 		enabled = &v
 	}
 	return s.listJobs(ctx, serviceID, keyword, status, enabled, directory, page, limit, true)
+}
+
+// Stats 按任务列表同口径聚合。schedule 仅统计接口支持：on 有启用调度，off 没有。
+// from/to 缺省近 7×24h，最长 90 天（超出则截到结束时间前 90 天）。
+func (s *Jobs) Stats(ctx context.Context, serviceID, keyword, status, enabledRaw, schedule, fromRaw, toRaw string, directory *string) (*model.JobStatsView, error) {
+	if sid := strings.TrimSpace(serviceID); sid != "" {
+		if err := s.ensureServiceExists(ctx, sid); err != nil {
+			return nil, err
+		}
+	}
+	if status != "" && status != model.JobStatusActive && status != model.JobStatusOrphaned && status != model.JobStatusDisabled {
+		return nil, Invalidf("状态")
+	}
+	schedule = strings.TrimSpace(schedule)
+	if schedule != "" && schedule != "on" && schedule != "off" {
+		return nil, Invalidf("schedule 参数")
+	}
+	var enabled *bool
+	if strings.TrimSpace(enabledRaw) != "" {
+		v, err := strconv.ParseBool(strings.TrimSpace(enabledRaw))
+		if err != nil {
+			return nil, Invalidf("enabled 参数")
+		}
+		enabled = &v
+	}
+	from, err := parseOptionalTime("from", fromRaw)
+	if err != nil {
+		return nil, err
+	}
+	to, err := parseOptionalTime("to", toRaw)
+	if err != nil {
+		return nil, err
+	}
+	if from != nil && to != nil && !from.Before(*to) {
+		return nil, Invalidf("开始时间必须早于结束时间")
+	}
+	start, end := mysql.OverviewRange(from, to)
+	raw, err := s.store.JobStats(ctx, mysql.JobStatsFilter{
+		ServiceID: serviceID,
+		Keyword:   keyword,
+		Status:    status,
+		Enabled:   enabled,
+		Directory: directory,
+		Schedule:  schedule,
+	}, start, end, clientacl.FilterFrom(ctx))
+	if err != nil {
+		return nil, err
+	}
+	out := &model.JobStatsView{
+		ByStatus:              raw.ByStatus,
+		ByLastExecutionStatus: raw.ByLastExecutionStatus,
+		Days:                  make([]model.ExecutionStatsDay, 0, len(raw.Days)),
+	}
+	if out.ByStatus == nil {
+		out.ByStatus = map[string]int64{}
+	}
+	if out.ByLastExecutionStatus == nil {
+		out.ByLastExecutionStatus = map[string]int64{}
+	}
+	for _, d := range raw.Days {
+		out.Days = append(out.Days, model.ExecutionStatsDay{
+			Date: d.Date, Total: d.Total, Success: d.Success, Failed: d.Failed,
+			Canceled: d.Canceled, Running: d.Running,
+		})
+	}
+	return out, nil
 }
 
 func (s *Jobs) listJobs(ctx context.Context, serviceID, keyword, status string, enabled *bool, directory *string, page, limit int, enrich bool) ([]model.JobView, int64, error) {
@@ -289,6 +360,17 @@ func (s *Jobs) Create(ctx context.Context, serviceID string, in CreateJobInput) 
 }
 
 func (s *Jobs) Patch(ctx context.Context, serviceID, id string, in PatchJobInput) (*model.JobView, error) {
+	var prevEnabled *bool
+	if in.Enabled != nil {
+		cur, err := s.store.GetJob(ctx, serviceID, id)
+		if errors.Is(err, mysql.ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		prevEnabled = &cur.Enabled
+	}
 	p := mysql.JobPatch{BumpMetadataVersion: true}
 	changed := false
 	meta := false
@@ -346,9 +428,23 @@ func (s *Jobs) Patch(ctx context.Context, serviceID, id string, in PatchJobInput
 	if err != nil {
 		return nil, err
 	}
+	if prevEnabled != nil && *prevEnabled != j.Enabled {
+		s.syncJobTriggers(ctx, j)
+	}
 	v := j.View()
 	s.fillOneJobPath(ctx, &v)
 	return &v, nil
+}
+
+func (s *Jobs) syncJobTriggers(ctx context.Context, j *model.Job) {
+	if s == nil || s.schedules == nil || j == nil {
+		return
+	}
+	if j.Enabled && j.Status == model.JobStatusActive {
+		s.schedules.ResumeJobTriggers(ctx, j.ID)
+		return
+	}
+	s.schedules.PauseJobTriggers(ctx, j.ID)
 }
 
 func (s *Jobs) fillOneJobPath(ctx context.Context, v *model.JobView) {
@@ -410,6 +506,7 @@ func (s *Jobs) Delete(ctx context.Context, serviceID, id string, hard bool) (*De
 		if err != nil {
 			return nil, err
 		}
+		s.syncJobTriggers(ctx, j)
 		v := j.View()
 		return &DeleteJobResult{Hard: false, Job: &v}, nil
 	}

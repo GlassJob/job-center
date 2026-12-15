@@ -8,7 +8,7 @@
 | Admin HTTP | `/v1/admin/*` | Phase A 可用 |
 | Executor **WS 1.1** | `GET /v1/executor/ws` | **主路径**，见 [protocol-websocket-v1.1.md](./protocol-websocket-v1.1.md) |
 | Admin executions | `GET /executions` · `GET /executions/stats` · `GET|POST .../jobs/:id/executions` · `GET .../logs` · `POST .../cancel` | 列表 / 统计 / 触发 / 详情 / 日志 / 取消 |
-| Admin overview / jobs / instances | `GET /overview` · `GET /jobs` · `GET /instances` | 概览 · 全局任务 · 全局实例 |
+| Admin overview / jobs / instances | `GET /overview` · `GET /jobs` · `GET /jobs/stats` · `GET /instances` | 概览 · 全局任务 · 任务统计 · 全局实例 |
 | Go SDK | 仓库根目录 `job-executor-go/` | 协议 1.1 + cancel |
 
 冒烟：`scripts/ws_smoke.py`。
@@ -161,19 +161,25 @@ List query：`page` / `limit` / `status`（`ONLINE`\|`OFFLINE`\|`DRAINING`\|`SUS
 | 方法 | 路径 | 权限 |
 |------|------|------|
 | GET | `/v1/admin/jobs` | `job.job.view` |
+| GET | `/v1/admin/jobs/stats` | `job.job.view` |
 | GET | `/v1/admin/overview` | `job.service.view` |
 | GET | `/v1/admin/scheduler` | `job.schedule.view` |
 | POST | `/v1/admin/scheduler/regenerate` | `job.schedule.manage` |
 | GET | `/v1/admin/triggers` | `job.schedule.view` |
 | GET | `/v1/admin/triggers/stats` | `job.schedule.view` |
+| GET | `/v1/admin/schedules/stats` | `job.schedule.view` |
+| GET | `/v1/admin/schedules` | `job.schedule.view` |
 | GET | `/v1/admin/services` | `job.service.view` |
 
 - `GET /jobs` query：`keyword` / `service_id` / `status` / `enabled` / `directory_id` / `page` / `limit`。列表项在 `JobView` 上含 `service_code`/`service_name`、`directory_id`/`directory_path`、`data_scope`、`compensation`、`default_timeout_seconds`、`supports_cancel`、`schedules[]` 摘要（含 `timeout_seconds` / `max_retries` / `misfire_policy` / `concurrency_policy`）、`last_execution_id/status/at`。未声明时 `data_scope` 与 `compensation` 为空字符串。
+- `GET /jobs/stats` query：与 `GET /jobs` 相同的 `keyword` / `service_id` / `status` / `enabled` / `directory_id`，另加 `schedule`（`on`：有启用中的调度；`off`：没有启用调度。列表接口不接受这个参数）以及 `from` / `to`（RFC3339，对应执行 `created_at`；缺省近 7×24h，最长 90 天，超出则截到结束时间前 90 天）。在数据库内聚合，不返回任务明细。`by_status` 是任务注册状态计数；`by_last_execution_status` 是每条任务最近一次执行的状态计数（按 `created_at`、`id` 取最新一条），没有执行记为 `NONE`。`days[]` 是这些任务在该时间范围内的执行趋势（上海自然日，字段同 `GET /executions/stats` 的 `days`：`date`/`total`/`success`/`failed`/`canceled`/`running`）。受 ACL 过滤。
 - `GET /overview` query：`from` / `to`（RFC3339，含时分秒；缺省近 7×24h，最长 90 天）。返回 `service_count` / `job_count` / `enabled_job_count` / `instance_counts` / `execution_today`（上海时区「今天」，与筛选范围独立）/ `execution_days[]`（Asia/Shanghai 自然日分桶，补齐空日，含 `total`/`success`/`failed`/`canceled`/`running`）/ `upcoming[]` / `recent_failed[]` / `unhealthy_instances[]`。
 - `GET /scheduler`：三循环工作状态 `claim` / `generate` / `queued`（`phase`：`IDLE`\|`RUNNING`\|`SLEEPING`\|`DISABLED`\|`STOPPED`，含 `detail` / 最近起止时间）。当前无 Prometheus metrics。
-- `POST /scheduler/regenerate`：全平台 enabled+cron 排班**先删再插**（同步），返回 `total` / `succeeded` / `failed` / `errors[]`。
-- `GET /triggers` query：`schedule_id` / `job_id` / `service_id` / `status` / `fire_from` / `fire_to` / `page` / `limit`。默认按 `fire_at ASC`；列表项含 schedule/job/service 摘要。
-- `GET /triggers/stats` query：`from` / `to`（必填，对应 `fire_at`，RFC3339）/ 可选 `service_id` / `job_id` / `schedule_id`；最长 90 天。返回 `days[]`（上海自然日分桶：`date`/`total`/`pending`/`claimed`/`fired`/`skipped`/`cancelled`）与 `by_status`。
+- `POST /scheduler/regenerate`：全平台仍会自动排期的排班**先删再插**（同步）。条件是调度启用且有 cron，所属任务启用，所属服务未停用。返回 `total` / `succeeded` / `failed` / `errors[]`。服务或任务停用时会删除其未到期的 `PENDING` 触点并清空 `horizon_at` / `next_fire_at`，不改各条调度的 `enabled`；重新启用后只给仍启用的调度重新生成。到期认领时服务已停用记 `SERVICE_DISABLED`。
+- `GET /triggers` query：`schedule_id` / `job_id` / `service_id` / `status`（触点状态：`PENDING` / `CLAIMED` / `FIRED` / `SKIPPED` / `CANCELLED`）/ `execution_status` / `fire_from` / `fire_to` / `fire_slot`（`HH:MM`，上海时刻，在时间范围内再按时分过滤）/ `page` / `limit`。`execution_status` 取对应执行的状态（`PENDING` / `QUEUED` / `DISPATCHING` / `RUNNING` / `RETRY_WAIT` / `SUCCEEDED` / `FAILED` / `CANCELLED` / `TIMED_OUT` / `SKIPPED` / `UNKNOWN`），或 `NONE`（尚未生成执行，或执行记录已不存在；与 `FAILED` 不同）。默认按 `fire_at ASC`；列表项含 schedule/job/service 摘要，以及 `execution_id` / `execution_status`（无执行时后者为空）。
+- `GET /triggers/stats` query：`from` / `to`（必填，对应 `fire_at`，RFC3339）/ 可选 `service_id` / `job_id` / `schedule_id` / `status` / `execution_status` / `fire_slot`（与列表同义）；最长 90 天。返回触点 `days[]`（上海自然日：`date`/`total`/`pending`/`claimed`/`fired`/`skipped`/`cancelled`）与 `by_status`。另返回 `execution_days[]`（`date`/`total`/`counts`，`counts` 的键为执行状态或 `NONE`）与 `by_execution_status`。`heat_grain` / `heat_days[]` / `heatmap[]` 是同一筛选下按 `fire_at` 的热力图：范围不超过 7 天为 `minute`（横轴每天的小时，纵轴分钟），更长为 `hour`（横轴日期，纵轴小时）；格子 `date`/`hour`/`minute`/`count`，只返回 count>0。统计范围与上述筛选一致。
+- `GET /schedules` query：`service_id` / `job_id` / `enabled` / `keyword`（匹配排班 id/code/name/cron 与任务 code/name）/ `focus`（`missing_next_fire`：已启用有 cron 但无下次触发；`next_24h`：已启用且下次触发在 24h 内；`overdue`：已启用有 cron 且下次触发已过期；`later`：已启用有 cron 且下次触发在 24h 之后；`no_cron`：已启用但无 cron）/ `fire_slot`（`HH:MM`，上海时刻。只保留未来 7 天内、该时分有 `PENDING`/`CLAIMED` 触点的排班）/ `fire_date`（`YYYY-MM-DD`，与 `fire_slot` 一起用时再限定上海日期）/ `page` / `limit`。默认按 `next_fire_at ASC`（空值靠后）；列表项为 `ScheduleView`，含 `service_*` / `job_code` / `job_name` 摘要。受 `allowed_jobs` ACL 过滤。
+- `GET /schedules/stats` query：可选 `service_id` / `job_id` / `history_days`（`7` / `30` / `90` / `180`，缺省 30）。返回 `total` / `enabled` / `disabled` / `missing_next_fire` / `next_fire_within_24h`，以及已启用排班的 `next_fire_buckets[]`（`overdue` / `within_1h` / `within_24h`（1h–24h，与前一档不重叠）/ `later` / `missing` / `no_cron`）。另有已生成触点：`upcoming_hours[]`（从当前上海时区整点起 24 小时，`at`/`end`/`count`，只计 `PENDING`/`CLAIMED`）。`fire_grain=minute`、`fire_heat_days[]`、`fire_heatmap[]` 是未来 7 天待触发的分钟图（横轴每天的小时，纵轴分钟，格子含 `date`/`hour`/`minute`/`count`，只返回 count>0）。`history_days`≤7 时 `history_grain=minute`，更长为 `hour`（横轴日期、纵轴小时，格子无 `minute`）。`history_heat_days[]` 与 `history_heatmap[]` 是过去这段时间里状态为 `FIRED` 的热力图。受 ACL 过滤。
 - `GET /services` 每条直接带 `job_count` / `instance_count` / `online_instance_count` / `credential_count`（与详情一致）。
 
 ---
@@ -196,6 +202,8 @@ List query：`page` / `limit` / `status`（`ONLINE`\|`OFFLINE`\|`DRAINING`\|`SUS
 
 | 方法 | 路径 | 权限 |
 |------|------|------|
+| GET | `/v1/admin/execution-logs/stats` | `job.job.view` |
+| GET | `/v1/admin/execution-logs` | `job.job.view` |
 | GET | `/v1/admin/executions` | `job.job.view` |
 | GET | `/v1/admin/executions/stats` | `job.job.view` |
 | GET | `/v1/admin/services/:serviceId/jobs/:jobId/executions` | `job.job.view` |
@@ -205,9 +213,10 @@ List query：`page` / `limit` / `status`（`ONLINE`\|`OFFLINE`\|`DRAINING`\|`SUS
 | POST | `/v1/admin/services/:serviceId/jobs/:jobId/executions/:executionId/cancel` | `job.execution.cancel`（兼容 `job.job.manage`） |
 
 执行列表 query：`keyword` / `service_id` / `job_id` / `status` / `instance_id` / `created_from` / `created_to` / `page` / `limit`。  
-`GET /executions/stats` query：`from` / `to`（必填，RFC3339）/ 可选 `service_id` / `job_id`；最长 90 天。返回 `days[]`（上海自然日分桶：`date`/`total`/`success`/`failed`/`canceled`/`running`）与 `by_status`（`STATUS -> count`）。  
+`GET /executions/stats` query：`from` / `to`（必填，RFC3339，对应 `created_at`）/ 可选 `service_id` / `job_id`；最长 90 天。返回 `days[]`（上海自然日分桶：`date`/`total`/`success`/`failed`/`canceled`/`running`）与 `by_status`（`STATUS -> count`）。另返回 `heat_grain` / `heat_days[]` / `heatmap[]`：范围不超过 7 天为分钟图，更长为小时图，计数是执行条数。  
 列表项在 `ExecutionView` 上含 `job_name` / `service_code` / `service_name`（列表省略大体量 `params`/`result`）。  
 日志 query：`after`（sequence 游标）/ `limit` / `attempt_id`；Executor `task.log` 写入 `execution_logs`。  
+`GET /execution-logs` 与 `GET /execution-logs/stats` query：`from` / `to`（必填，RFC3339，对应 `created_at` 入库时间，最长 7 天）/ `level`（空=DEBUG+INFO+WARN+ERROR，或单选其一）/ 可选 `service_id` / `job_id` / `keyword`（匹配正文）。列表按入库时间倒序。stats 在跨度 ≤48h 时按上海时区小时分桶，否则按自然日，返回 `granularity`（`hour`|`day`）、`buckets[]`（`key`/`debug`/`info`/`warn`/`error`）与 `by_level`。受 ACL 过滤。  
 执行详情中的 `attempt` 含日志统计：物理列 `log_{info,warn,error}_{collected,dropped}`；虚拟列 `log_warn_count` / `log_error_count`（= collected + dropped）。也含这次尝试的游标：`state_before` / `state_version` 是派发时的 `job_states.default`，`state_after` 是本次 checkpoint 或 `next_state` 写回的值。列表省略这两段 JSON。
 
 Create body：
@@ -242,7 +251,7 @@ Create body：
 | GET | `/v1/admin/services/:serviceId/jobs/:jobId/schedules/:scheduleId/triggers` | `job.schedule.view` |
 | POST | `/v1/admin/services/:serviceId/jobs/:jobId/schedules/:scheduleId/regenerate` | `job.schedule.manage` |
 
-- 单排班 triggers query 同全局（无 `schedule_id`/`job_id`/`service_id`，由路径固定）。
+- 单排班 triggers query 同全局（无 `schedule_id`/`job_id`/`service_id`，由路径固定），含 `status` 与 `execution_status`。
 - `POST .../regenerate`：该排班先删再插；未启用/无 cron → 400。
 
 手工验收：启 cron schedule → triggers 立刻出现 → 到期建 execution；无 ONLINE 手动触发 → FAILED；有 ONLINE 打满并发 → QUEUED → 腾空位后被扫走；`POST /scheduler/regenerate` 后近端 PENDING 重新对齐。

@@ -2,8 +2,11 @@ package model
 
 // ExecutionStatsView Admin 执行聚合统计。
 type ExecutionStatsView struct {
-	Days     []ExecutionStatsDay `json:"days"`
-	ByStatus map[string]int64    `json:"by_status"`
+	Days      []ExecutionStatsDay `json:"days"`
+	ByStatus  map[string]int64    `json:"by_status"`
+	HeatGrain string              `json:"heat_grain"`
+	HeatDays  []string            `json:"heat_days"`
+	Heatmap   []HeatCell          `json:"heatmap"`
 }
 
 // ExecutionStatsDay 上海自然日分桶。

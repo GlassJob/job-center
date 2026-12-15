@@ -202,6 +202,135 @@ func (s *Store) InsertExecutionLogs(ctx context.Context, logs []model.ExecutionL
 	return s.db.WithContext(ctx).Create(&logs).Error
 }
 
+// SearchLogsFilter 按入库时间检索执行日志。Levels 为空时由调用方填入全部级别。
+type SearchLogsFilter struct {
+	From      time.Time
+	To        time.Time
+	Levels    []string
+	ServiceID string
+	JobID     string
+	Keyword   string
+	Page      int
+	Limit     int
+	ACL       clientacl.Filter
+}
+
+func (s *Store) searchLogsQuery(ctx context.Context, f SearchLogsFilter) *gorm.DB {
+	q := s.db.WithContext(ctx).Table("execution_logs AS l").
+		Joins("INNER JOIN executions AS e ON e.id = l.execution_id").
+		Joins("INNER JOIN jobs AS j ON j.id = e.job_id").
+		Joins("LEFT JOIN services AS svc ON svc.id = e.service_id").
+		Where("l.created_at >= ? AND l.created_at < ?", f.From, f.To).
+		Where("l.level IN ?", f.Levels)
+	if id := strings.TrimSpace(f.ServiceID); id != "" {
+		q = q.Where("e.service_id = ?", id)
+	}
+	if id := strings.TrimSpace(f.JobID); id != "" {
+		q = q.Where("e.job_id = ?", id)
+	}
+	if kw := strings.TrimSpace(f.Keyword); kw != "" {
+		q = q.Where("l.message LIKE ?", likePat(kw))
+	}
+	return clientacl.ApplyJobScope(q, "j.service_id", "j.code", f.ACL)
+}
+
+func (s *Store) SearchExecutionLogs(ctx context.Context, f SearchLogsFilter) ([]model.ExecutionLogHit, int64, error) {
+	if f.Page < 1 {
+		f.Page = 1
+	}
+	if f.Limit < 1 {
+		f.Limit = 20
+	}
+	if f.Limit > 100 {
+		f.Limit = 100
+	}
+	var total int64
+	if err := s.searchLogsQuery(ctx, f).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	var list []model.ExecutionLogHit
+	err := s.searchLogsQuery(ctx, f).
+		Select(`l.id, l.execution_id, l.attempt_id, l.sequence, l.level, l.message, l.truncated, l.logged_at, l.created_at,
+			e.job_id, e.service_id, e.job_code,
+			COALESCE(j.name,'') AS job_name,
+			COALESCE(svc.code,'') AS service_code, COALESCE(svc.name,'') AS service_name`).
+		Order("l.created_at DESC, l.id DESC").
+		Limit(f.Limit).Offset((f.Page - 1) * f.Limit).
+		Scan(&list).Error
+	if err != nil {
+		return nil, 0, err
+	}
+	if list == nil {
+		list = []model.ExecutionLogHit{}
+	}
+	return list, total, nil
+}
+
+func (s *Store) ExecutionLogStats(ctx context.Context, f SearchLogsFilter) (*model.ExecutionLogStats, error) {
+	hourly := f.To.Sub(f.From) <= 48*time.Hour
+	layout := "2006-01-02"
+	fmtStr := "%Y-%m-%d"
+	if hourly {
+		layout = "2006-01-02 15"
+		fmtStr = "%Y-%m-%d %H"
+	}
+	expr := "DATE_FORMAT(DATE_ADD(l.created_at, INTERVAL 8 HOUR), '" + fmtStr + "')"
+	type row struct {
+		Bucket string `gorm:"column:bucket"`
+		Debug  int64  `gorm:"column:debug"`
+		Info   int64  `gorm:"column:info"`
+		Warn   int64  `gorm:"column:warn"`
+		Error  int64  `gorm:"column:error"`
+	}
+	var rows []row
+	err := s.searchLogsQuery(ctx, f).
+		Select(expr + ` AS bucket,
+			CAST(COALESCE(SUM(l.level = 'DEBUG'), 0) AS SIGNED) AS debug,
+			CAST(COALESCE(SUM(l.level = 'INFO'), 0) AS SIGNED) AS info,
+			CAST(COALESCE(SUM(l.level = 'WARN'), 0) AS SIGNED) AS warn,
+			CAST(COALESCE(SUM(l.level = 'ERROR'), 0) AS SIGNED) AS error`).
+		Group(expr).
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	byKey := make(map[string]row, len(rows))
+	for _, item := range rows {
+		byKey[item.Bucket] = item
+	}
+	loc := shanghaiLocation()
+	cursor := f.From.In(loc)
+	if hourly {
+		cursor = time.Date(cursor.Year(), cursor.Month(), cursor.Day(), cursor.Hour(), 0, 0, 0, loc)
+	} else {
+		cursor = time.Date(cursor.Year(), cursor.Month(), cursor.Day(), 0, 0, 0, 0, loc)
+	}
+	end := f.To.In(loc)
+	buckets := make([]model.ExecutionLogBucket, 0, 48)
+	byLevel := map[string]int64{"DEBUG": 0, "INFO": 0, "WARN": 0, "ERROR": 0}
+	for cursor.Before(end) {
+		key := cursor.Format(layout)
+		item := byKey[key]
+		buckets = append(buckets, model.ExecutionLogBucket{
+			Key: key, Debug: item.Debug, Info: item.Info, Warn: item.Warn, Error: item.Error,
+		})
+		byLevel["DEBUG"] += item.Debug
+		byLevel["INFO"] += item.Info
+		byLevel["WARN"] += item.Warn
+		byLevel["ERROR"] += item.Error
+		if hourly {
+			cursor = cursor.Add(time.Hour)
+		} else {
+			cursor = cursor.AddDate(0, 0, 1)
+		}
+	}
+	granularity := "day"
+	if hourly {
+		granularity = "hour"
+	}
+	return &model.ExecutionLogStats{Granularity: granularity, Buckets: buckets, ByLevel: byLevel}, nil
+}
+
 func (s *Store) ListExecutionLogs(ctx context.Context, executionID, attemptID string, afterSeq uint64, limit int) ([]model.ExecutionLog, error) {
 	if limit < 1 {
 		limit = 100

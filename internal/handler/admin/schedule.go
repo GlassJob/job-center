@@ -36,6 +36,53 @@ func (h *ScheduleHandler) List(c *gin.Context) {
 	response.OK(c, gin.H{"list": list, "total": total})
 }
 
+func (h *ScheduleHandler) ListGlobal(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
+	list, total, err := h.Schedules.ListGlobal(
+		c.Request.Context(),
+		c.Query("service_id"),
+		c.Query("job_id"),
+		c.Query("keyword"),
+		c.Query("enabled"),
+		c.Query("focus"),
+		c.Query("fire_slot"),
+		c.Query("fire_date"),
+		page,
+		limit,
+	)
+	if errors.Is(err, service.ErrNotFound) {
+		response.Fail(c, http.StatusNotFound, 40400, err.Error())
+		return
+	}
+	if errors.Is(err, service.ErrInvalidInput) {
+		response.Fail(c, http.StatusBadRequest, 40000, err.Error())
+		return
+	}
+	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, 50000, "查询调度失败")
+		return
+	}
+	response.OK(c, gin.H{"list": list, "total": total})
+}
+
+func (h *ScheduleHandler) StatsGlobal(c *gin.Context) {
+	out, err := h.Schedules.StatsGlobal(c.Request.Context(), c.Query("service_id"), c.Query("job_id"), c.Query("history_days"))
+	if errors.Is(err, service.ErrNotFound) {
+		response.Fail(c, http.StatusNotFound, 40400, err.Error())
+		return
+	}
+	if errors.Is(err, service.ErrInvalidInput) {
+		response.Fail(c, http.StatusBadRequest, 40000, err.Error())
+		return
+	}
+	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, 50000, "查询调度分析失败")
+		return
+	}
+	response.OK(c, out)
+}
+
 func (h *ScheduleHandler) Get(c *gin.Context) {
 	v, err := h.Schedules.Get(c.Request.Context(), c.Param("serviceId"), c.Param("jobId"), c.Param("scheduleId"))
 	if errors.Is(err, service.ErrNotFound) {
@@ -140,6 +187,9 @@ func (h *ScheduleHandler) TriggerStats(c *gin.Context) {
 		c.Query("service_id"),
 		c.Query("job_id"),
 		c.Query("schedule_id"),
+		c.Query("status"),
+		c.Query("execution_status"),
+		c.Query("fire_slot"),
 	)
 	if errors.Is(err, service.ErrNotFound) {
 		response.Fail(c, http.StatusNotFound, 40400, err.Error())
@@ -165,8 +215,10 @@ func (h *ScheduleHandler) ListTriggers(c *gin.Context) {
 		c.Query("job_id"),
 		c.Query("service_id"),
 		c.Query("status"),
+		c.Query("execution_status"),
 		c.Query("fire_from"),
 		c.Query("fire_to"),
+		c.Query("fire_slot"),
 		page,
 		limit,
 	)
@@ -194,6 +246,7 @@ func (h *ScheduleHandler) ListScheduleTriggers(c *gin.Context) {
 		c.Param("jobId"),
 		c.Param("scheduleId"),
 		c.Query("status"),
+		c.Query("execution_status"),
 		c.Query("fire_from"),
 		c.Query("fire_to"),
 		page,

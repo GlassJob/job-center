@@ -166,6 +166,152 @@ func (s *Schedules) List(ctx context.Context, serviceID, jobID, keyword, enabled
 	return out, total, nil
 }
 
+func (s *Schedules) resolveScheduleScope(ctx context.Context, serviceID, jobID string) error {
+	if sid := strings.TrimSpace(serviceID); sid != "" {
+		if _, err := s.store.GetService(ctx, sid); errors.Is(err, mysql.ErrNotFound) {
+			return NotFoundf("服务")
+		} else if err != nil {
+			return err
+		}
+	}
+	if jid := strings.TrimSpace(jobID); jid != "" {
+		if _, err := s.store.GetJobByID(ctx, jid); errors.Is(err, mysql.ErrNotFound) {
+			return NotFoundf("任务")
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func parseScheduleFocus(raw string) (string, error) {
+	switch strings.TrimSpace(raw) {
+	case "", "missing_next_fire", "next_24h", "overdue", "later", "no_cron":
+		return strings.TrimSpace(raw), nil
+	default:
+		return "", Invalidf("focus 参数")
+	}
+}
+
+// parseFireSlot 解析 HH:MM（上海时刻）。空串表示不筛选。
+func parseFireSlot(raw string) (hour, minute int, set bool, err error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, 0, false, nil
+	}
+	parts := strings.Split(raw, ":")
+	if len(parts) != 2 {
+		return 0, 0, false, Invalidf("fire_slot 参数")
+	}
+	hour, err = strconv.Atoi(parts[0])
+	if err != nil || hour < 0 || hour > 23 {
+		return 0, 0, false, Invalidf("fire_slot 参数")
+	}
+	minute, err = strconv.Atoi(parts[1])
+	if err != nil || minute < 0 || minute > 59 {
+		return 0, 0, false, Invalidf("fire_slot 参数")
+	}
+	return hour, minute, true, nil
+}
+
+func parseFireDate(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	if _, err := time.Parse("2006-01-02", raw); err != nil {
+		return "", Invalidf("fire_date 参数")
+	}
+	return raw, nil
+}
+
+// ListGlobal 跨任务排班列表（配置态），含 job/service 摘要与 ACL 过滤。
+func (s *Schedules) ListGlobal(ctx context.Context, serviceID, jobID, keyword, enabledRaw, focusRaw, fireSlotRaw, fireDateRaw string, page, limit int) ([]model.ScheduleView, int64, error) {
+	var enabled *bool
+	if strings.TrimSpace(enabledRaw) != "" {
+		v, err := strconv.ParseBool(strings.TrimSpace(enabledRaw))
+		if err != nil {
+			return nil, 0, Invalidf("enabled 参数")
+		}
+		enabled = &v
+	}
+	focus, err := parseScheduleFocus(focusRaw)
+	if err != nil {
+		return nil, 0, err
+	}
+	fireHour, fireMinute, fireSet, err := parseFireSlot(fireSlotRaw)
+	if err != nil {
+		return nil, 0, err
+	}
+	fireDate, err := parseFireDate(fireDateRaw)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := s.resolveScheduleScope(ctx, serviceID, jobID); err != nil {
+		return nil, 0, err
+	}
+	filter := mysql.ListSchedulesFilter{
+		ServiceID: serviceID,
+		JobID:     jobID,
+		Keyword:   keyword,
+		Enabled:   enabled,
+		Focus:     focus,
+		Page:      page,
+		Limit:     limit,
+		ACL:       clientacl.FilterFrom(ctx),
+		Now:       time.Now().UTC(),
+	}
+	if fireSet {
+		filter.FireHour = &fireHour
+		filter.FireMinute = &fireMinute
+		filter.FireDate = fireDate
+	}
+	rows, total, err := s.store.ListSchedulesGlobal(ctx, filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]model.ScheduleView, 0, len(rows))
+	for i := range rows {
+		out = append(out, rows[i].View())
+	}
+	return out, total, nil
+}
+
+// parseHistoryDays 历史热力图天数。空串默认 30；允许 7 / 30 / 90 / 180。
+// 7 天及以内用分钟格，更长只用小时格。
+func parseHistoryDays(raw string) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 30, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || (n != 7 && n != 30 && n != 90 && n != 180) {
+		return 0, Invalidf("history_days 参数")
+	}
+	return n, nil
+}
+
+// StatsGlobal 调度分析汇总；可选按 service_id / job_id 收窄，受 ACL 过滤。
+func (s *Schedules) StatsGlobal(ctx context.Context, serviceID, jobID, historyDaysRaw string) (*model.ScheduleStatsView, error) {
+	days, err := parseHistoryDays(historyDaysRaw)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.resolveScheduleScope(ctx, serviceID, jobID); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	acl := clientacl.FilterFrom(ctx)
+	out, err := s.store.GetScheduleStats(ctx, serviceID, jobID, acl, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.FillHistoryHeatmap(ctx, out, serviceID, jobID, acl, now, days); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (s *Schedules) Get(ctx context.Context, serviceID, jobID, id string) (*model.ScheduleView, error) {
 	if err := s.ensureJob(ctx, serviceID, jobID); err != nil {
 		return nil, err
@@ -592,6 +738,59 @@ func (s *Schedules) invalidateFutureTriggers(ctx context.Context, scheduleID, _ 
 	}
 }
 
+// PauseServiceTriggers 服务停用：作废未到期触点，不改各条调度的启用开关。
+func (s *Schedules) PauseServiceTriggers(ctx context.Context, serviceID string) {
+	if s == nil || strings.TrimSpace(serviceID) == "" {
+		return
+	}
+	now := time.Now().UTC()
+	_ = s.store.DeleteFuturePendingForService(ctx, serviceID, now)
+	_ = s.store.ClearScheduleFireCacheForService(ctx, serviceID)
+	if s.gen != nil {
+		s.gen.WakeClaim()
+	}
+}
+
+// ResumeServiceTriggers 服务重新启用：只给任务和调度都仍启用的排班重新生成触点。
+func (s *Schedules) ResumeServiceTriggers(ctx context.Context, serviceID string) {
+	s.resumeTriggers(ctx, func() ([]model.Schedule, error) {
+		return s.store.ListResumableSchedulesByService(ctx, serviceID)
+	})
+}
+
+// PauseJobTriggers 任务停用：作废该任务未到期触点，不改调度启用开关。
+func (s *Schedules) PauseJobTriggers(ctx context.Context, jobID string) {
+	if s == nil || strings.TrimSpace(jobID) == "" {
+		return
+	}
+	now := time.Now().UTC()
+	_ = s.store.DeleteFuturePendingForJob(ctx, jobID, now)
+	_ = s.store.ClearScheduleFireCacheForJob(ctx, jobID)
+	if s.gen != nil {
+		s.gen.WakeClaim()
+	}
+}
+
+// ResumeJobTriggers 任务重新启用：服务未停用时，给仍启用的调度重新生成触点。
+func (s *Schedules) ResumeJobTriggers(ctx context.Context, jobID string) {
+	s.resumeTriggers(ctx, func() ([]model.Schedule, error) {
+		return s.store.ListResumableSchedulesByJob(ctx, jobID)
+	})
+}
+
+func (s *Schedules) resumeTriggers(ctx context.Context, list func() ([]model.Schedule, error)) {
+	if s == nil || s.gen == nil {
+		return
+	}
+	rows, err := list()
+	if err != nil {
+		return
+	}
+	for i := range rows {
+		_ = s.gen.GenerateForSchedule(ctx, rows[i].ID)
+	}
+}
+
 func (s *Schedules) WakeClaim() {
 	if s == nil || s.gen == nil {
 		return
@@ -618,8 +817,25 @@ func validTriggerStatus(status string) bool {
 	}
 }
 
-// TriggerStats 按 fire_at 时间范围聚合触点趋势与状态分布。
-func (s *Schedules) TriggerStats(ctx context.Context, fromRaw, toRaw, serviceID, jobID, scheduleID string) (*model.TriggerStatsView, error) {
+// validExecutionLinkFilter 校验触点上的「对应执行状态」筛选。
+// 空表示不筛选；NONE 表示尚未生成执行，与 FAILED 等真实执行状态分开。
+func validExecutionLinkFilter(status string) bool {
+	if status == "" || status == model.TriggerNoExecution {
+		return true
+	}
+	return validExecutionStatus(status)
+}
+
+// TriggerStats 按 fire_at 时间范围聚合触点趋势、触点状态，以及对应执行状态。
+func (s *Schedules) TriggerStats(ctx context.Context, fromRaw, toRaw, serviceID, jobID, scheduleID, status, executionStatus, fireSlotRaw string) (*model.TriggerStatsView, error) {
+	status = strings.TrimSpace(status)
+	executionStatus = strings.TrimSpace(executionStatus)
+	if !validTriggerStatus(status) {
+		return nil, Invalidf("状态")
+	}
+	if !validExecutionLinkFilter(executionStatus) {
+		return nil, Invalidf("执行状态")
+	}
 	from, err := parseOptionalTime("from", fromRaw)
 	if err != nil {
 		return nil, err
@@ -633,6 +849,10 @@ func (s *Schedules) TriggerStats(ctx context.Context, fromRaw, toRaw, serviceID,
 	}
 	if !from.Before(*to) {
 		return nil, Invalidf("开始时间必须早于结束时间")
+	}
+	fireHour, fireMinute, fireSet, err := parseFireSlot(fireSlotRaw)
+	if err != nil {
+		return nil, err
 	}
 	sid := strings.TrimSpace(serviceID)
 	jid := strings.TrimSpace(jobID)
@@ -658,16 +878,42 @@ func (s *Schedules) TriggerStats(ctx context.Context, fromRaw, toRaw, serviceID,
 			return nil, err
 		}
 	}
-	raw, err := s.store.GetTriggerStats(ctx, *from, *to, sid, jid, schID, clientacl.FilterFrom(ctx))
+	statsFilter := mysql.TriggerStatsFilter{
+		ServiceID:       sid,
+		JobID:           jid,
+		ScheduleID:      schID,
+		Status:          status,
+		ExecutionStatus: executionStatus,
+		ACL:             clientacl.FilterFrom(ctx),
+	}
+	if fireSet {
+		statsFilter.FireHour = &fireHour
+		statsFilter.FireMinute = &fireMinute
+	}
+	raw, err := s.store.GetTriggerStats(ctx, *from, *to, statsFilter)
 	if err != nil {
 		return nil, err
 	}
 	out := &model.TriggerStatsView{
-		Days:     make([]model.TriggerStatsDay, 0, len(raw.Days)),
-		ByStatus: raw.ByStatus,
+		Days:              make([]model.TriggerStatsDay, 0, len(raw.Days)),
+		ByStatus:          raw.ByStatus,
+		ExecutionDays:     make([]model.TriggerExecutionDay, 0, len(raw.ExecutionDays)),
+		ByExecutionStatus: raw.ByExecutionStatus,
+		HeatGrain:         raw.HeatGrain,
+		HeatDays:          raw.HeatDays,
+		Heatmap:           raw.Heatmap,
 	}
 	if out.ByStatus == nil {
 		out.ByStatus = map[string]int64{}
+	}
+	if out.ByExecutionStatus == nil {
+		out.ByExecutionStatus = map[string]int64{}
+	}
+	if out.Heatmap == nil {
+		out.Heatmap = []model.HeatCell{}
+	}
+	if out.HeatDays == nil {
+		out.HeatDays = []string{}
 	}
 	for _, d := range raw.Days {
 		out.Days = append(out.Days, model.TriggerStatsDay{
@@ -675,17 +921,30 @@ func (s *Schedules) TriggerStats(ctx context.Context, fromRaw, toRaw, serviceID,
 			Fired: d.Fired, Skipped: d.Skipped, Cancelled: d.Cancelled,
 		})
 	}
+	for _, d := range raw.ExecutionDays {
+		counts := d.Counts
+		if counts == nil {
+			counts = map[string]int64{}
+		}
+		out.ExecutionDays = append(out.ExecutionDays, model.TriggerExecutionDay{
+			Date: d.Date, Total: d.Total, Counts: counts,
+		})
+	}
 	return out, nil
 }
 
 func (s *Schedules) ListTriggers(
 	ctx context.Context,
-	scheduleID, jobID, serviceID, status, fireFrom, fireTo string,
+	scheduleID, jobID, serviceID, status, executionStatus, fireFrom, fireTo, fireSlotRaw string,
 	page, limit int,
 ) ([]model.ScheduleTriggerView, int64, error) {
 	status = strings.TrimSpace(status)
+	executionStatus = strings.TrimSpace(executionStatus)
 	if !validTriggerStatus(status) {
 		return nil, 0, Invalidf("状态")
+	}
+	if !validExecutionLinkFilter(executionStatus) {
+		return nil, 0, Invalidf("执行状态")
 	}
 	from, err := parseOptionalTime("fire_from", fireFrom)
 	if err != nil {
@@ -697,6 +956,10 @@ func (s *Schedules) ListTriggers(
 	}
 	if from != nil && to != nil && !from.Before(*to) {
 		return nil, 0, Invalidf("开始时间必须早于结束时间")
+	}
+	fireHour, fireMinute, fireSet, err := parseFireSlot(fireSlotRaw)
+	if err != nil {
+		return nil, 0, err
 	}
 	if sid := strings.TrimSpace(serviceID); sid != "" {
 		if _, err := s.store.GetService(ctx, sid); errors.Is(err, mysql.ErrNotFound) {
@@ -720,17 +983,23 @@ func (s *Schedules) ListTriggers(
 		}
 	}
 
-	rows, total, err := s.store.ListTriggers(ctx, mysql.ListTriggersFilter{
-		ScheduleID: scheduleID,
-		JobID:      jobID,
-		ServiceID:  serviceID,
-		Status:     status,
-		FireFrom:   from,
-		FireTo:     to,
-		Page:       page,
-		Limit:      limit,
-		ACL:        clientacl.FilterFrom(ctx),
-	})
+	listFilter := mysql.ListTriggersFilter{
+		ScheduleID:      scheduleID,
+		JobID:           jobID,
+		ServiceID:       serviceID,
+		Status:          status,
+		ExecutionStatus: executionStatus,
+		FireFrom:        from,
+		FireTo:          to,
+		Page:            page,
+		Limit:           limit,
+		ACL:             clientacl.FilterFrom(ctx),
+	}
+	if fireSet {
+		listFilter.FireHour = &fireHour
+		listFilter.FireMinute = &fireMinute
+	}
+	rows, total, err := s.store.ListTriggers(ctx, listFilter)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -743,13 +1012,13 @@ func (s *Schedules) ListTriggers(
 
 func (s *Schedules) ListTriggersBySchedule(
 	ctx context.Context,
-	serviceID, jobID, scheduleID, status, fireFrom, fireTo string,
+	serviceID, jobID, scheduleID, status, executionStatus, fireFrom, fireTo string,
 	page, limit int,
 ) ([]model.ScheduleTriggerView, int64, error) {
 	if _, err := s.Get(ctx, serviceID, jobID, scheduleID); err != nil {
 		return nil, 0, err
 	}
-	return s.ListTriggers(ctx, scheduleID, "", "", status, fireFrom, fireTo, page, limit)
+	return s.ListTriggers(ctx, scheduleID, "", "", status, executionStatus, fireFrom, fireTo, "", page, limit)
 }
 
 type RegenerateScheduleResult struct {

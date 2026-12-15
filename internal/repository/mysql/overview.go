@@ -261,8 +261,11 @@ func (s *Store) aggregateExecutionDays(ctx context.Context, from, to time.Time, 
 
 // ExecutionStats 执行聚合统计。
 type ExecutionStats struct {
-	Days     []ExecutionDayAgg
-	ByStatus map[string]int64
+	Days      []ExecutionDayAgg
+	ByStatus  map[string]int64
+	HeatGrain string
+	HeatDays  []string
+	Heatmap   []model.HeatCell
 }
 
 func (s *Store) GetExecutionStats(ctx context.Context, from, to time.Time, serviceID, jobID string, acl clientacl.Filter) (*ExecutionStats, error) {
@@ -293,5 +296,40 @@ func (s *Store) GetExecutionStats(ctx context.Context, from, to time.Time, servi
 	for _, r := range rows {
 		byStatus[r.Status] = r.Cnt
 	}
-	return &ExecutionStats{Days: days, ByStatus: byStatus}, nil
+	heatGrain, heatDays, heatmap, err := s.aggregateExecutionHeat(ctx, start, end, serviceID, jobID, acl)
+	if err != nil {
+		return nil, err
+	}
+	return &ExecutionStats{Days: days, ByStatus: byStatus, HeatGrain: heatGrain, HeatDays: heatDays, Heatmap: heatmap}, nil
+}
+
+func (s *Store) aggregateExecutionHeat(ctx context.Context, from, to time.Time, serviceID, jobID string, acl clientacl.Filter) (string, []string, []model.HeatCell, error) {
+	byMinute := heatByMinute(from, to)
+	selectMinute := ""
+	groupMinute := ""
+	if byMinute {
+		selectMinute = ", MINUTE(DATE_ADD(created_at, INTERVAL 8 HOUR)) AS minute"
+		groupMinute = ", MINUTE(DATE_ADD(created_at, INTERVAL 8 HOUR))"
+	}
+	q := `
+		SELECT DATE_FORMAT(DATE_ADD(created_at, INTERVAL 8 HOUR), '%Y-%m-%d') AS day,
+			HOUR(DATE_ADD(created_at, INTERVAL 8 HOUR)) AS hour` + selectMinute + `,
+			COUNT(*) AS cnt
+		FROM executions
+		WHERE created_at >= ? AND created_at < ?`
+	args := []any{from, to}
+	if serviceID != "" {
+		q += ` AND service_id = ?`
+		args = append(args, serviceID)
+	}
+	if jobID != "" {
+		q += ` AND job_id = ?`
+		args = append(args, jobID)
+	}
+	if frag, fragArgs := clientacl.JobScopeSQL("service_id", "job_code", acl); frag != "" {
+		q += ` AND ` + frag
+		args = append(args, fragArgs...)
+	}
+	q += ` GROUP BY DATE_FORMAT(DATE_ADD(created_at, INTERVAL 8 HOUR), '%Y-%m-%d'), HOUR(DATE_ADD(created_at, INTERVAL 8 HOUR))` + groupMinute
+	return scanHeat(s, ctx, q, args, from, to, byMinute)
 }

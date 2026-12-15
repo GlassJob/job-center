@@ -219,7 +219,8 @@ type RegenerateAllResult struct {
 	Errors    []RegenerateItemError `json:"errors"`
 }
 
-// RegenerateAll 对全部 enabled+cron 的 schedules 逐个先删再插（同步）。
+// RegenerateAll 对仍会自动排期的 schedules 逐个先删再插（同步）。
+// 调度启用且有 cron，所属任务启用，所属服务未停用。
 func (s *Scheduler) RegenerateAll(ctx context.Context) RegenerateAllResult {
 	out := RegenerateAllResult{Errors: []RegenerateItemError{}}
 	if !s.cfg.Enabled {

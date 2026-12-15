@@ -101,6 +101,60 @@ func (h *ExecutionHandler) ListByJob(c *gin.Context) {
 	response.OK(c, gin.H{"list": list, "total": total})
 }
 
+func (h *ExecutionHandler) LogStats(c *gin.Context) {
+	v, err := h.Executions.LogStats(
+		c.Request.Context(),
+		c.Query("from"),
+		c.Query("to"),
+		c.Query("level"),
+		c.Query("service_id"),
+		c.Query("job_id"),
+		c.Query("keyword"),
+	)
+	if errors.Is(err, service.ErrNotFound) {
+		response.Fail(c, http.StatusNotFound, 40400, err.Error())
+		return
+	}
+	if errors.Is(err, service.ErrInvalidInput) {
+		response.Fail(c, http.StatusBadRequest, 40000, err.Error())
+		return
+	}
+	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, 50000, "查询执行日志统计失败")
+		return
+	}
+	response.OK(c, v)
+}
+
+func (h *ExecutionHandler) SearchLogs(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
+	list, total, err := h.Executions.SearchLogs(
+		c.Request.Context(),
+		c.Query("from"),
+		c.Query("to"),
+		c.Query("level"),
+		c.Query("service_id"),
+		c.Query("job_id"),
+		c.Query("keyword"),
+		page,
+		limit,
+	)
+	if errors.Is(err, service.ErrNotFound) {
+		response.Fail(c, http.StatusNotFound, 40400, err.Error())
+		return
+	}
+	if errors.Is(err, service.ErrInvalidInput) {
+		response.Fail(c, http.StatusBadRequest, 40000, err.Error())
+		return
+	}
+	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, 50000, "查询执行日志失败")
+		return
+	}
+	response.OK(c, gin.H{"list": list, "total": total})
+}
+
 func (h *ExecutionHandler) ListLogs(c *gin.Context) {
 	after, _ := strconv.ParseUint(c.DefaultQuery("after", "0"), 10, 64)
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))

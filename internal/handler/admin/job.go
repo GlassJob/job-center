@@ -37,6 +37,33 @@ func (h *JobHandler) List(c *gin.Context) {
 	response.OK(c, gin.H{"list": list, "total": total})
 }
 
+func (h *JobHandler) Stats(c *gin.Context) {
+	v, err := h.Jobs.Stats(
+		c.Request.Context(),
+		c.Query("service_id"),
+		c.Query("keyword"),
+		c.Query("status"),
+		c.Query("enabled"),
+		c.Query("schedule"),
+		c.Query("from"),
+		c.Query("to"),
+		directoryQuery(c),
+	)
+	if errors.Is(err, service.ErrNotFound) {
+		response.Fail(c, http.StatusNotFound, 40400, "服务不存在")
+		return
+	}
+	if errors.Is(err, service.ErrInvalidInput) {
+		response.Fail(c, http.StatusBadRequest, 40000, err.Error())
+		return
+	}
+	if err != nil {
+		response.Fail(c, http.StatusInternalServerError, 50000, "查询任务统计失败")
+		return
+	}
+	response.OK(c, v)
+}
+
 func (h *JobHandler) ListGlobal(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))

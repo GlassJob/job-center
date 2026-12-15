@@ -200,6 +200,41 @@ type ExecutionLogView struct {
 	CreatedAt time.Time       `json:"created_at"`
 }
 
+// ExecutionLogBucket 日志趋势的一个时间桶（上海时区小时或自然日）。
+type ExecutionLogBucket struct {
+	Key   string `json:"key"`
+	Debug int64  `json:"debug"`
+	Info  int64  `json:"info"`
+	Warn  int64  `json:"warn"`
+	Error int64  `json:"error"`
+}
+
+// ExecutionLogStats 一段时间内的日志级别分布与趋势。
+type ExecutionLogStats struct {
+	Granularity string               `json:"granularity"` // hour | day
+	Buckets     []ExecutionLogBucket `json:"buckets"`
+	ByLevel     map[string]int64     `json:"by_level"`
+}
+
+// ExecutionLogHit 跨执行检索到的一条日志。
+type ExecutionLogHit struct {
+	ID          uint64    `json:"id"`
+	ExecutionID string    `json:"execution_id"`
+	AttemptID   string    `json:"attempt_id"`
+	Sequence    uint64    `json:"sequence"`
+	Level       string    `json:"level"`
+	Message     string    `json:"message"`
+	Truncated   bool      `json:"truncated,omitempty"`
+	LoggedAt    time.Time `json:"logged_at"`
+	CreatedAt   time.Time `json:"created_at"`
+	JobID       string    `json:"job_id"`
+	JobCode     string    `json:"job_code,omitempty"`
+	JobName     string    `json:"job_name,omitempty"`
+	ServiceID   string    `json:"service_id"`
+	ServiceCode string    `json:"service_code,omitempty"`
+	ServiceName string    `json:"service_name,omitempty"`
+}
+
 func (l *ExecutionLog) View() ExecutionLogView {
 	stream := ""
 	if l.Stream != nil {
@@ -264,8 +299,8 @@ func (e *Execution) View(a *Attempt) ExecutionView {
 			StartedAt: a.StartedAt, FinishedAt: a.FinishedAt,
 			ProgressPercent: a.ProgressPercent, ProgressMessage: a.ProgressMessage,
 			ProgressUpdatedAt: a.ProgressUpdatedAt,
-			CancelState: a.CancelState,
-			Result:      a.Result, StateBefore: a.StateBefore, StateVersion: a.StateVersion, StateAfter: a.StateAfter,
+			CancelState:       a.CancelState,
+			Result:            a.Result, StateBefore: a.StateBefore, StateVersion: a.StateVersion, StateAfter: a.StateAfter,
 			ErrorCode: a.ErrorCode, ErrorMessage: a.ErrorMessage,
 			LogInfoCollected: a.LogInfoCollected, LogWarnCollected: a.LogWarnCollected, LogErrorCollected: a.LogErrorCollected,
 			LogInfoDropped: a.LogInfoDropped, LogWarnDropped: a.LogWarnDropped, LogErrorDropped: a.LogErrorDropped,
