@@ -114,6 +114,38 @@ func (s *Store) ListQueuedExecutions(ctx context.Context, limit int) ([]model.Ex
 	return list, err
 }
 
+// CancelQueuedExecutionsForService 取消该服务下仍在排队的执行。
+func (s *Store) CancelQueuedExecutionsForService(ctx context.Context, serviceID, reason, message string) (int64, error) {
+	return s.cancelQueuedExecutions(ctx, "service_id = ?", []any{serviceID}, reason, message)
+}
+
+// CancelQueuedExecutionsForJob 取消该任务下仍在排队的执行。
+func (s *Store) CancelQueuedExecutionsForJob(ctx context.Context, jobID, reason, message string) (int64, error) {
+	return s.cancelQueuedExecutions(ctx, "job_id = ?", []any{jobID}, reason, message)
+}
+
+func (s *Store) cancelQueuedExecutions(ctx context.Context, where string, args []any, reason, message string) (int64, error) {
+	now := time.Now().UTC()
+	q := s.db.WithContext(ctx).Model(&model.Execution{}).Where("status = ?", model.ExecStatusQueued)
+	if where != "" {
+		q = q.Where(where, args...)
+	}
+	res := q.Updates(map[string]any{
+		"status":        model.ExecStatusCancelled,
+		"status_reason": reason,
+		"error_code":    reason,
+		"error_message": message,
+		"finished_at":   now,
+	})
+	return res.RowsAffected, res.Error
+}
+
+// CancelQueuedExecutionByID 仅当仍为 QUEUED 时取消单条排队执行。
+func (s *Store) CancelQueuedExecutionByID(ctx context.Context, id, reason, message string) error {
+	_, err := s.cancelQueuedExecutions(ctx, "id = ?", []any{id}, reason, message)
+	return err
+}
+
 func (s *Store) listExecutionsQuery(ctx context.Context, f ListExecutionsFilter) *gorm.DB {
 	q := s.db.WithContext(ctx).Table("executions AS e").
 		Joins("LEFT JOIN jobs AS j ON j.id = e.job_id").
@@ -556,7 +588,7 @@ func (s *Store) PickOnlineInstanceForJob(ctx context.Context, serviceID, jobID, 
 	q := s.db.WithContext(ctx).Table("instances AS i").
 		Select("i.*").
 		Joins("INNER JOIN instance_jobs AS ij ON ij.instance_id = i.id AND ij.job_id = ?", jobID).
-		Where("i.service_id = ? AND i.status = ? AND i.running_count < i.max_concurrency", serviceID, model.InstanceStatusOnline)
+		Where("i.service_id = ? AND i.status = ? AND (i.max_concurrency = 0 OR i.running_count < i.max_concurrency)", serviceID, model.InstanceStatusOnline)
 	if preferInstanceID != "" {
 		var prefer model.Instance
 		err := q.Session(&gorm.Session{}).Where("i.id = ?", preferInstanceID).Take(&prefer).Error

@@ -15,8 +15,9 @@ import (
 var serviceCodeRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,63}$`)
 
 type Services struct {
-	store     *mysql.Store
-	schedules *Schedules
+	store      *mysql.Store
+	schedules  *Schedules
+	executions *Executions
 }
 
 func NewServices(store *mysql.Store) *Services {
@@ -25,6 +26,10 @@ func NewServices(store *mysql.Store) *Services {
 
 func (s *Services) SetSchedules(schedules *Schedules) {
 	s.schedules = schedules
+}
+
+func (s *Services) SetExecutions(executions *Executions) {
+	s.executions = executions
 }
 
 type CreateServiceInput struct {
@@ -165,14 +170,16 @@ func (s *Services) PatchService(ctx context.Context, id string, in PatchServiceI
 }
 
 func (s *Services) syncServiceTriggers(ctx context.Context, id, status string) {
-	if s.schedules == nil {
-		return
-	}
 	if status == model.ServiceStatusDisabled {
-		s.schedules.PauseServiceTriggers(ctx, id)
+		if s.schedules != nil {
+			s.schedules.PauseServiceTriggers(ctx, id)
+		}
+		if s.executions != nil {
+			s.executions.CancelQueuedForService(ctx, id)
+		}
 		return
 	}
-	if status == model.ServiceStatusActive {
+	if status == model.ServiceStatusActive && s.schedules != nil {
 		s.schedules.ResumeServiceTriggers(ctx, id)
 	}
 }

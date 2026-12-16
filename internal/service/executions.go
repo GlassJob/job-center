@@ -728,6 +728,22 @@ func (s *Executions) requeueLostAttempt(ctx context.Context, a *model.Attempt, r
 	})
 }
 
+// CancelQueuedForService 服务停用时取消仍在排队的执行。
+func (s *Executions) CancelQueuedForService(ctx context.Context, serviceID string) {
+	if s == nil || strings.TrimSpace(serviceID) == "" {
+		return
+	}
+	_, _ = s.store.CancelQueuedExecutionsForService(ctx, serviceID, "SERVICE_DISABLED", "服务已停用，取消排队中的执行")
+}
+
+// CancelQueuedForJob 任务停用时取消仍在排队的执行。
+func (s *Executions) CancelQueuedForJob(ctx context.Context, jobID string) {
+	if s == nil || strings.TrimSpace(jobID) == "" {
+		return
+	}
+	_, _ = s.store.CancelQueuedExecutionsForJob(ctx, jobID, "JOB_NOT_ACTIVE", "任务未启用，取消排队中的执行")
+}
+
 // DispatchQueued 扫 QUEUED executions，有容量则派发。
 func (s *Executions) DispatchQueued(ctx context.Context, limit int) (int, error) {
 	list, err := s.store.ListQueuedExecutions(ctx, limit)
@@ -742,6 +758,15 @@ func (s *Executions) DispatchQueued(ctx context.Context, limit int) (int, error)
 			continue
 		}
 		if job.Status != model.JobStatusActive || !job.Enabled {
+			_ = s.cancelOneQueued(ctx, e.ID, "JOB_NOT_ACTIVE", "任务未启用，取消排队中的执行")
+			continue
+		}
+		svc, err := s.store.GetService(ctx, e.ServiceID)
+		if err != nil {
+			continue
+		}
+		if svc.Status != model.ServiceStatusActive {
+			_ = s.cancelOneQueued(ctx, e.ID, "SERVICE_DISABLED", "服务已停用，取消排队中的执行")
 			continue
 		}
 		inst, err := s.store.PickOnlineInstanceForJob(ctx, e.ServiceID, e.JobID, "")
@@ -762,6 +787,10 @@ func (s *Executions) DispatchQueued(ctx context.Context, limit int) (int, error)
 		dispatched++
 	}
 	return dispatched, nil
+}
+
+func (s *Executions) cancelOneQueued(ctx context.Context, id, reason, message string) error {
+	return s.store.CancelQueuedExecutionByID(ctx, id, reason, message)
 }
 
 func (s *Executions) Get(ctx context.Context, serviceID, jobID, executionID string) (*model.ExecutionView, error) {

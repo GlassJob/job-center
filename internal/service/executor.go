@@ -160,7 +160,7 @@ func (s *Executor) AuthenticateHMAC(ctx context.Context, req protocol.AuthReques
 		ProtocolVersion: ver,
 		StartedAt:       now,
 		Status:          model.InstanceStatusRegistering,
-		MaxConcurrency:  1,
+		MaxConcurrency:  0,
 		GatewayNodeID:   s.nodeID,
 	})
 	if errors.Is(err, mysql.ErrConflict) {
@@ -328,9 +328,10 @@ func (s *Executor) RegisterWithSession(ctx context.Context, sess *Session, req p
 	if env == "" {
 		env = "dev"
 	}
-	maxConc := uint(req.Capacity.MaxConcurrency)
-	if maxConc < 1 {
-		maxConc = 1
+	// 0 = 不限制实例并发；正整数为上限。
+	maxConc := uint(0)
+	if req.Capacity.MaxConcurrency > 0 {
+		maxConc = uint(req.Capacity.MaxConcurrency)
 	}
 	hostname := req.InstanceKey
 	var reportedIP string
@@ -934,8 +935,11 @@ func (s *Executor) refreshTriggers(ctx context.Context, sch *model.Schedule) {
 func (s *Executor) HeartbeatWithSession(ctx context.Context, sess *Session, req protocol.HeartbeatRequest) (*protocol.HeartbeatResponse, error) {
 	draining := strings.EqualFold(req.Status, model.InstanceStatusDraining)
 	var maxPtr *uint
-	if req.MaxConcurrency != nil && *req.MaxConcurrency > 0 {
-		v := uint(*req.MaxConcurrency)
+	if req.MaxConcurrency != nil {
+		v := uint(0)
+		if *req.MaxConcurrency > 0 {
+			v = uint(*req.MaxConcurrency)
+		}
 		maxPtr = &v
 	}
 	running := req.Running

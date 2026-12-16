@@ -255,6 +255,8 @@ func (s *Store) InsertTriggersIgnore(ctx context.Context, triggers []model.Sched
 		CreateInBatches(&triggers, 100).Error
 }
 
+// NextPendingFireAt 返回 after 之后最早的 PENDING 触点（用作 next_fire_at 缓存）。
+// 已逾期未认领的触点不计入，避免「下次触发」卡在过去；逾期用独立 EXISTS 统计。
 func (s *Store) NextPendingFireAt(ctx context.Context, scheduleID string, after time.Time) (*time.Time, error) {
 	var t model.ScheduleTrigger
 	err := s.db.WithContext(ctx).

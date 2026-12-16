@@ -127,7 +127,7 @@ flowchart LR
 - 表结构：`schedules.horizon_at` + `schedule_triggers` 已含于 `000001_init`
 - 进程内 `internal/scheduler`：Generate（默认 horizon 7d、日扫；Create/改 cron·时区/启用立即预生成并 WakeClaim）→ Claim（有 PENDING 睡到 fire−`claim_lead`；无 PENDING 只等 WakeClaim，不轮询扫库；SKIP LOCKED → `CronTrigger`；无 ONLINE 直接 FAILED，有 ONLINE 无空位则 QUEUED）→ QueuedScanner（扫 `executions.QUEUED` 补派）
 - Admin 管 `schedules` 定义；改 cron/timezone/禁用或删除时对未来触点先删再插并清空 `horizon_at`
-- 服务或任务停用：删除范围内 `fire_at >= now` 的 `PENDING`，清空 `horizon_at` 与 `next_fire_at`，不改 `schedules.enabled`。重新启用后对仍启用的调度立即预生成。Claim 遇到已停用服务记 `SERVICE_DISABLED`，任务未启用记 `JOB_NOT_ACTIVE`。手动触发不因服务停用被拒绝
+- 服务或任务停用：删除范围内 `fire_at >= now` 的 `PENDING`，清空 `horizon_at` 与 `next_fire_at`，不改 `schedules.enabled`；取消范围内仍为 `QUEUED` 的执行（`SERVICE_DISABLED` / `JOB_NOT_ACTIVE`）。重新启用后对仍启用的调度立即预生成。Claim 遇到已停用服务记 `SERVICE_DISABLED`，任务未启用记 `JOB_NOT_ACTIVE`。QueuedScanner 也会跳过并取消所属服务/任务已停用的排队执行。手动触发不因服务停用被拒绝
 - Admin triggers：**只读**全局/单排班列表；手动 `regenerate`（单排班 + 全平台先删再插）；日扫仍为增量补水位
 
 ### WS 容错验收要点

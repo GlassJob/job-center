@@ -16,8 +16,9 @@ import (
 var jobCodeRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,127}$`)
 
 type Jobs struct {
-	store     *mysql.Store
-	schedules *Schedules
+	store      *mysql.Store
+	schedules  *Schedules
+	executions *Executions
 }
 
 func NewJobs(store *mysql.Store) *Jobs {
@@ -26,6 +27,10 @@ func NewJobs(store *mysql.Store) *Jobs {
 
 func (s *Jobs) SetSchedules(schedules *Schedules) {
 	s.schedules = schedules
+}
+
+func (s *Jobs) SetExecutions(executions *Executions) {
+	s.executions = executions
 }
 
 type CreateJobInput struct {
@@ -437,14 +442,21 @@ func (s *Jobs) Patch(ctx context.Context, serviceID, id string, in PatchJobInput
 }
 
 func (s *Jobs) syncJobTriggers(ctx context.Context, j *model.Job) {
-	if s == nil || s.schedules == nil || j == nil {
+	if s == nil || j == nil {
 		return
 	}
 	if j.Enabled && j.Status == model.JobStatusActive {
-		s.schedules.ResumeJobTriggers(ctx, j.ID)
+		if s.schedules != nil {
+			s.schedules.ResumeJobTriggers(ctx, j.ID)
+		}
 		return
 	}
-	s.schedules.PauseJobTriggers(ctx, j.ID)
+	if s.schedules != nil {
+		s.schedules.PauseJobTriggers(ctx, j.ID)
+	}
+	if s.executions != nil {
+		s.executions.CancelQueuedForJob(ctx, j.ID)
+	}
 }
 
 func (s *Jobs) fillOneJobPath(ctx context.Context, v *model.JobView) {

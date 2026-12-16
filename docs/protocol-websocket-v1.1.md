@@ -115,7 +115,7 @@ AUTH
 | `host.hostname` / `host.ip` / `host.pid` | 可选 |
 | `runtime.language` | **必填**；`runtime.version` 可选 |
 | `deployment.version` / `git_commit` / `build_time` | 可选 |
-| `capacity.max_concurrency` | ≥1，默认 1 |
+| `capacity.max_concurrency` | ≥0，默认 0（不限制）；正整数为实例并发上限 |
 | `sdk_version` / `started_at` | 可选 |
 | `jobs[]` | 见下表 |
 

@@ -322,7 +322,7 @@ func (s *Store) HeartbeatInstance(ctx context.Context, instanceID string, sessio
 		"last_heartbeat_at": now,
 		"running_count":     running,
 	}
-	if maxConcurrency != nil && *maxConcurrency > 0 {
+	if maxConcurrency != nil {
 		updates["max_concurrency"] = *maxConcurrency
 	}
 	if draining {

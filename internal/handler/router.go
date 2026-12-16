@@ -70,6 +70,8 @@ func NewRouter(d Deps) *App {
 	exec.SetSchedules(schedules)
 	hub := gateway.NewHub()
 	executions := service.NewExecutions(d.Store, hub, d.WebSocket.LeaseTTLDuration())
+	services.SetExecutions(executions)
+	jobs.SetExecutions(executions)
 	gw := gateway.NewServer(hub, exec, executions, d.WebSocket, d.Log)
 	svcH := &admin.ServiceHandler{Services: services, Store: d.Store}
 	dirH := &admin.DirectoryHandler{Directories: directories, Store: d.Store}

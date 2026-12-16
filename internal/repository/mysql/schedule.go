@@ -179,16 +179,29 @@ func (s *Store) listSchedulesGlobalQuery(ctx context.Context, f ListSchedulesFil
 	}
 	switch strings.TrimSpace(f.Focus) {
 	case "missing_next_fire":
-		q = q.Where("sch.enabled = ? AND sch.cron_expression IS NOT NULL AND sch.cron_expression <> '' AND sch.next_fire_at IS NULL", true)
+		now := scheduleFilterNow(f.Now)
+		q = q.Where(`sch.enabled = ? AND sch.cron_expression IS NOT NULL AND sch.cron_expression <> '' AND NOT EXISTS (
+			SELECT 1 FROM schedule_triggers AS t
+			WHERE t.schedule_id = sch.id AND t.status = ? AND t.fire_at >= ?
+		)`, true, model.TriggerPending, now)
 	case "next_24h":
 		now := scheduleFilterNow(f.Now)
-		q = q.Where("sch.enabled = ? AND sch.next_fire_at IS NOT NULL AND sch.next_fire_at >= ? AND sch.next_fire_at < ?", true, now, now.Add(24*time.Hour))
+		q = q.Where(`sch.enabled = ? AND EXISTS (
+			SELECT 1 FROM schedule_triggers AS t
+			WHERE t.schedule_id = sch.id AND t.status = ? AND t.fire_at >= ? AND t.fire_at < ?
+		)`, true, model.TriggerPending, now, now.Add(24*time.Hour))
 	case "overdue":
 		now := scheduleFilterNow(f.Now)
-		q = q.Where("sch.enabled = ? AND sch.cron_expression IS NOT NULL AND sch.cron_expression <> '' AND sch.next_fire_at IS NOT NULL AND sch.next_fire_at < ?", true, now)
+		q = q.Where(`sch.enabled = ? AND sch.cron_expression IS NOT NULL AND sch.cron_expression <> '' AND EXISTS (
+			SELECT 1 FROM schedule_triggers AS t
+			WHERE t.schedule_id = sch.id AND t.status = ? AND t.fire_at < ?
+		)`, true, model.TriggerPending, now)
 	case "later":
 		now := scheduleFilterNow(f.Now)
-		q = q.Where("sch.enabled = ? AND sch.cron_expression IS NOT NULL AND sch.cron_expression <> '' AND sch.next_fire_at >= ?", true, now.Add(24*time.Hour))
+		q = q.Where(`sch.enabled = ? AND sch.cron_expression IS NOT NULL AND sch.cron_expression <> '' AND EXISTS (
+			SELECT 1 FROM schedule_triggers AS t
+			WHERE t.schedule_id = sch.id AND t.status = ? AND t.fire_at >= ?
+		)`, true, model.TriggerPending, now.Add(24*time.Hour))
 	case "no_cron":
 		q = q.Where("sch.enabled = ? AND (sch.cron_expression IS NULL OR sch.cron_expression = '')", true)
 	}
@@ -252,14 +265,21 @@ func (s *Store) GetScheduleStats(ctx context.Context, serviceID, jobID string, a
 	if out.Disabled, err = count(s.scheduleStatsBaseQuery(ctx, serviceID, jobID, acl).Where("sch.enabled = ?", false)); err != nil {
 		return nil, err
 	}
+	liveNextSQL := `EXISTS (
+		SELECT 1 FROM schedule_triggers AS t
+		WHERE t.schedule_id = sch.id AND t.status = ? AND t.fire_at >= ?)`
 	if out.MissingNextFire, err = count(s.scheduleStatsBaseQuery(ctx, serviceID, jobID, acl).Where(
-		"sch.enabled = ? AND sch.cron_expression IS NOT NULL AND sch.cron_expression <> '' AND sch.next_fire_at IS NULL", true,
+		"sch.enabled = ? AND sch.cron_expression IS NOT NULL AND sch.cron_expression <> '' AND NOT "+liveNextSQL,
+		true, model.TriggerPending, now,
 	)); err != nil {
 		return nil, err
 	}
 	if out.NextFireWithin24h, err = count(s.scheduleStatsBaseQuery(ctx, serviceID, jobID, acl).Where(
-		"sch.enabled = ? AND sch.next_fire_at IS NOT NULL AND sch.next_fire_at >= ? AND sch.next_fire_at < ?",
-		true, now, now.Add(24*time.Hour),
+		`sch.enabled = ? AND EXISTS (
+			SELECT 1 FROM schedule_triggers AS t
+			WHERE t.schedule_id = sch.id AND t.status = ? AND t.fire_at >= ? AND t.fire_at < ?
+		)`,
+		true, model.TriggerPending, now, now.Add(24*time.Hour),
 	)); err != nil {
 		return nil, err
 	}
@@ -365,15 +385,26 @@ func (s *Store) scheduleNextFireBuckets(ctx context.Context, serviceID, jobID st
 	}
 	hasCron := "sch.cron_expression IS NOT NULL AND sch.cron_expression <> ''"
 	err := s.scheduleStatsBaseQuery(ctx, serviceID, jobID, acl).
+		Joins(`LEFT JOIN (
+			SELECT schedule_id, MIN(fire_at) AS next_fire_at
+			FROM schedule_triggers
+			WHERE status = ? AND fire_at >= ?
+			GROUP BY schedule_id
+		) AS nf ON nf.schedule_id = sch.id`, model.TriggerPending, now).
+		Joins(`LEFT JOIN (
+			SELECT DISTINCT schedule_id
+			FROM schedule_triggers
+			WHERE status = ? AND fire_at < ?
+		) AS od ON od.schedule_id = sch.id`, model.TriggerPending, now).
 		Where("sch.enabled = ?", true).
 		Select(`
 			COALESCE(SUM(CASE WHEN sch.cron_expression IS NULL OR sch.cron_expression = '' THEN 1 ELSE 0 END), 0) AS no_cron,
-			COALESCE(SUM(CASE WHEN `+hasCron+` AND sch.next_fire_at IS NULL THEN 1 ELSE 0 END), 0) AS missing,
-			COALESCE(SUM(CASE WHEN `+hasCron+` AND sch.next_fire_at IS NOT NULL AND sch.next_fire_at < ? THEN 1 ELSE 0 END), 0) AS overdue,
-			COALESCE(SUM(CASE WHEN `+hasCron+` AND sch.next_fire_at >= ? AND sch.next_fire_at < ? THEN 1 ELSE 0 END), 0) AS within_1h,
-			COALESCE(SUM(CASE WHEN `+hasCron+` AND sch.next_fire_at >= ? AND sch.next_fire_at < ? THEN 1 ELSE 0 END), 0) AS within_24h,
-			COALESCE(SUM(CASE WHEN `+hasCron+` AND sch.next_fire_at >= ? THEN 1 ELSE 0 END), 0) AS later
-		`, now, now, h1, h1, h24, h24).
+			COALESCE(SUM(CASE WHEN `+hasCron+` AND nf.next_fire_at IS NULL THEN 1 ELSE 0 END), 0) AS missing,
+			COALESCE(SUM(CASE WHEN `+hasCron+` AND od.schedule_id IS NOT NULL THEN 1 ELSE 0 END), 0) AS overdue,
+			COALESCE(SUM(CASE WHEN `+hasCron+` AND nf.next_fire_at IS NOT NULL AND nf.next_fire_at < ? THEN 1 ELSE 0 END), 0) AS within_1h,
+			COALESCE(SUM(CASE WHEN `+hasCron+` AND nf.next_fire_at IS NOT NULL AND nf.next_fire_at >= ? AND nf.next_fire_at < ? THEN 1 ELSE 0 END), 0) AS within_24h,
+			COALESCE(SUM(CASE WHEN `+hasCron+` AND nf.next_fire_at IS NOT NULL AND nf.next_fire_at >= ? THEN 1 ELSE 0 END), 0) AS later
+		`, h1, h1, h24, h24).
 		Scan(&agg).Error
 	if err != nil {
 		return nil, err
@@ -532,7 +563,57 @@ func (s *Store) ListSchedulesGlobal(ctx context.Context, f ListSchedulesFilter) 
 	if list == nil {
 		list = []ScheduleListRow{}
 	}
+	if err := s.overlayLiveNextFireAt(ctx, list, scheduleFilterNow(f.Now)); err != nil {
+		return nil, 0, err
+	}
 	return list, total, nil
+}
+
+// overlayLiveNextFireAt 用「当前之后最早 PENDING」覆盖列表里的 next_fire_at，避免缓存停在已过时刻。
+func (s *Store) overlayLiveNextFireAt(ctx context.Context, list []ScheduleListRow, now time.Time) error {
+	if len(list) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(list))
+	index := make(map[string][]int, len(list))
+	for i := range list {
+		id := list[i].ID
+		if id == "" {
+			continue
+		}
+		if _, ok := index[id]; !ok {
+			ids = append(ids, id)
+		}
+		index[id] = append(index[id], i)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	type row struct {
+		ScheduleID string    `gorm:"column:schedule_id"`
+		NextFireAt time.Time `gorm:"column:next_fire_at"`
+	}
+	var rows []row
+	err := s.db.WithContext(ctx).Raw(`
+		SELECT schedule_id, MIN(fire_at) AS next_fire_at
+		FROM schedule_triggers
+		WHERE status = ? AND fire_at >= ? AND schedule_id IN ?
+		GROUP BY schedule_id
+	`, model.TriggerPending, now.UTC(), ids).Scan(&rows).Error
+	if err != nil {
+		return err
+	}
+	for i := range list {
+		list[i].NextFireAt = nil
+	}
+	for _, item := range rows {
+		fire := item.NextFireAt.UTC()
+		for _, idx := range index[item.ScheduleID] {
+			t := fire
+			list[idx].NextFireAt = &t
+		}
+	}
+	return nil
 }
 
 type SchedulePatch struct {

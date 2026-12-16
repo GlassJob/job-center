@@ -314,7 +314,16 @@ func (s *Scheduler) generateOne(ctx context.Context, sch *model.Schedule, now, t
 		start = *sch.HorizonAt
 	}
 	if !start.Before(target) {
-		return nil
+		// 水位已盖满时仍刷新 next_fire_at，避免认领滞后时一直停在过期时刻。
+		nextFire, err := s.store.NextPendingFireAt(ctx, sch.ID, now)
+		if err != nil {
+			return err
+		}
+		horizon := target
+		if sch.HorizonAt != nil {
+			horizon = *sch.HorizonAt
+		}
+		return s.store.UpdateScheduleHorizon(ctx, sch.ID, horizon, nextFire)
 	}
 
 	const batchSize = 5000
