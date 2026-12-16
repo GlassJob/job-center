@@ -37,7 +37,9 @@ type App struct {
 
 func NewRouter(d Deps) *App {
 	r := gin.New()
-	r.Use(gin.Recovery(), gin.Logger())
+	r.Use(gin.Recovery(), gin.LoggerWithConfig(gin.LoggerConfig{
+		SkipPaths: []string{"/health/live", "/health/ready"},
+	}))
 	r.GET("/health/live", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 	r.GET("/health/ready", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 
