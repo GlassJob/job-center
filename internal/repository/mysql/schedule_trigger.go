@@ -564,7 +564,8 @@ func (s *Store) GetTriggerStats(ctx context.Context, from, to time.Time, f Trigg
 		})
 	})
 
-	execStatusExpr := `CASE WHEN e.id IS NULL OR COALESCE(e.status, '') = '' THEN ? ELSE e.status END`
+	// 用字面量 + 别名 GROUP BY，避免 ONLY_FULL_GROUP_BY 下 CASE/? 与 SELECT 不对齐（Error 1055）。
+	execStatusExpr := `CASE WHEN e.id IS NULL OR COALESCE(e.status, '') = '' THEN '` + model.TriggerNoExecution + `' ELSE e.status END`
 	execQ := `
 		SELECT DATE_FORMAT(DATE_ADD(t.fire_at, INTERVAL 8 HOUR), '%Y-%m-%d') AS day,
 			` + execStatusExpr + ` AS exec_status,
@@ -573,10 +574,9 @@ func (s *Store) GetTriggerStats(ctx context.Context, from, to time.Time, f Trigg
 		LEFT JOIN jobs AS j ON j.id = t.job_id
 		LEFT JOIN executions AS e ON e.id = t.execution_id
 		WHERE t.fire_at >= ? AND t.fire_at < ?`
-	execArgs := []any{model.TriggerNoExecution, start, end}
+	execArgs := []any{start, end}
 	execQ, execArgs = appendTriggerStatsFilters(execQ, execArgs, f)
-	execQ += ` GROUP BY DATE_FORMAT(DATE_ADD(t.fire_at, INTERVAL 8 HOUR), '%Y-%m-%d'), ` + execStatusExpr
-	execArgs = append(execArgs, model.TriggerNoExecution)
+	execQ += ` GROUP BY day, exec_status`
 
 	type execAgg struct {
 		Day    string `gorm:"column:day"`
