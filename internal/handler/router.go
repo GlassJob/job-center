@@ -12,6 +12,7 @@ import (
 	"github.com/GlassJob/job-center/internal/pkg/auth"
 	"github.com/GlassJob/job-center/internal/repository/mysql"
 	"github.com/GlassJob/job-center/internal/service"
+	"github.com/GlassJob/job-center/internal/version"
 	"github.com/gin-gonic/gin"
 )
 
@@ -40,8 +41,11 @@ func NewRouter(d Deps) *App {
 	r.Use(gin.Recovery(), gin.LoggerWithConfig(gin.LoggerConfig{
 		SkipPaths: []string{"/health/live", "/health/ready"},
 	}))
-	r.GET("/health/live", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
-	r.GET("/health/ready", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
+	healthOK := func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "version": version.Version})
+	}
+	r.GET("/health/live", healthOK)
+	r.GET("/health/ready", healthOK)
 
 	authCfg := middleware.AuthConfig{
 		Store:  d.Store,

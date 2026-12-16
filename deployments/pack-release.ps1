@@ -35,7 +35,8 @@ try {
     $env:GOOS = "linux"
     $env:GOARCH = $Arch
     $env:CGO_ENABLED = "0"
-    & go build -trimpath -ldflags "-s -w" -o $BinOut ./cmd/server
+    $LdFlags = "-s -w -X github.com/GlassJob/job-center/internal/version.Version=$Version"
+    & go build -trimpath -ldflags $LdFlags -o $BinOut ./cmd/server
     if ($LASTEXITCODE -ne 0) { throw "go build failed" }
 
     Write-Host "==> stage package"
